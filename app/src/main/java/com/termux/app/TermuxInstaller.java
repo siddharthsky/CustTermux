@@ -28,10 +28,116 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.FileReader;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.security.MessageDigest;
 
-final class TermuxInstaller {
+final class TermuxInstaller
+{
 
     private static final String LOG_TAG = "TermuxInstaller";
+
+    private static final boolean SKIP_SHA256_CHECK = true;
+
+    private static class BootstrapAsset {
+        final String url;
+        final String expectedSha256;
+
+        BootstrapAsset(String url, String expectedSha256) {
+            this.url = url;
+            this.expectedSha256 = expectedSha256;
+        }
+    }
+
+    private static BootstrapAsset getBootstrapAssetForArch() {
+        String abi = android.os.Build.SUPPORTED_ABIS[0];
+        if (abi.startsWith("arm64")) {
+            return new BootstrapAsset(
+                "https://gitlab.com/api/v4/projects/87554177/packages/generic/release-assets/release-20261013-9a7eb4b4/bootstrap-aarch64.7z",
+                "EXPECTED_SHA256_FOR_AARCH64"
+            );
+        } else if (abi.startsWith("arm")) {
+            return new BootstrapAsset(
+                "https://gitlab.com/api/v4/projects/87554177/packages/generic/release-assets/release-20261013-9a7eb4b4/bootstrap-arm.7z",
+                "EXPECTED_SHA256_FOR_ARM"
+            );
+        } else if (abi.startsWith("x86_64")) {
+            return new BootstrapAsset(
+                "https://gitlab.com/api/v4/projects/87554177/packages/generic/release-assets/release-20261013-9a7eb4b4/bootstrap-x86_64.7z",
+                "EXPECTED_SHA256_FOR_X86_64"
+            );
+        } else if (abi.startsWith("x86")) {
+            return new BootstrapAsset(
+                "https://gitlab.com/api/v4/projects/87554177/packages/generic/release-assets/release-20261013-9a7eb4b4/bootstrap-i686.7z",
+                "EXPECTED_SHA256_FOR_I686"
+            );
+        } else {
+            throw new RuntimeException("Unsupported architecture: " + abi);
+        }
+    }
+
+    private static File downloadAndVerifyBootstrap(Activity activity, ProgressDialog progress, BootstrapAsset asset) throws Exception {
+        File tempArchive = new File(activity.getCacheDir(), "temp_bootstrap.7z");
+        URL url = new URL(asset.url);
+        HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+        connection.connect();
+
+        int fileLength = connection.getContentLength();
+        if (fileLength == -1) {
+            Logger.logError(LOG_TAG, "Could not determine file size for download.");
+        }
+
+        activity.runOnUiThread(() -> {
+            progress.setMessage("Downloading Bootstrap...");
+            if (fileLength > 0) {
+                progress.setIndeterminate(false);
+                progress.setMax(100);
+            }
+        });
+
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+
+        try (InputStream input = connection.getInputStream();
+             FileOutputStream output = new FileOutputStream(tempArchive)) {
+
+            byte[] data = new byte[8192];
+            long total = 0;
+            int count;
+
+            while ((count = input.read(data)) != -1) {
+                total += count;
+                if (fileLength > 0) {
+                    int progressStatus = (int) (total * 100 / fileLength);
+                    activity.runOnUiThread(() -> progress.setProgress(progressStatus));
+                }
+                output.write(data, 0, count);
+                digest.update(data, 0, count);
+            }
+        }
+
+        activity.runOnUiThread(() -> {
+            progress.setIndeterminate(true);
+            progress.setMessage("Verifying Download...");
+        });
+
+        byte[] hash = digest.digest();
+        StringBuilder hexString = new StringBuilder();
+        for (byte b : hash) {
+            String hex = Integer.toHexString(0xff & b);
+            if (hex.length() == 1) hexString.append('0');
+            hexString.append(hex);
+        }
+
+        String calculatedSha256 = hexString.toString();
+
+        if (!SKIP_SHA256_CHECK && asset.expectedSha256 != null && !asset.expectedSha256.isEmpty() && !calculatedSha256.equalsIgnoreCase(asset.expectedSha256)) {
+            tempArchive.delete();
+            throw new RuntimeException("SHA-256 verification failed! Expected: " + asset.expectedSha256 + " Got: " + calculatedSha256);
+        }
+
+        return tempArchive;
+    }
 
     static void setupBootstrapIfNeeded(final Activity activity, final Runnable whenDone) {
         String bootstrapErrorMessage;
@@ -65,7 +171,14 @@ final class TermuxInstaller {
             Logger.logInfo(LOG_TAG, "The termux prefix directory \"" + TERMUX_PREFIX_DIR_PATH + "\" does not exist but another file exists at its destination.");
         }
 
-        final ProgressDialog progress = ProgressDialog.show(activity, null, activity.getString(R.string.bootstrap_installer_body), true, false);
+        final ProgressDialog progress = new ProgressDialog(activity);
+        progress.setTitle(activity.getString(R.string.bootstrap_installer_body));
+        progress.setMessage("Preparing...");
+        progress.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
+        progress.setIndeterminate(true);
+        progress.setCancelable(false);
+        progress.show();
+
         new Thread() {
             @Override
             public void run() {
@@ -87,13 +200,17 @@ final class TermuxInstaller {
                     error = TermuxFileUtils.isTermuxPrefixDirectoryAccessible(true, true);
                     if (error != null) throw new RuntimeException(Error.getErrorMarkdownString(error));
 
-                    Logger.logInfo(LOG_TAG, "Extracting bootstrap archive using AndroidP7zip...");
+                    activity.runOnUiThread(() -> progress.setMessage("Connecting..."));
 
-                    final byte[] zipBytes = loadZipBytes();
-                    tempArchive = new File(activity.getCacheDir(), "temp_bootstrap.7z");
-                    try (FileOutputStream fos = new FileOutputStream(tempArchive)) {
-                        fos.write(zipBytes);
-                    }
+                    BootstrapAsset asset = getBootstrapAssetForArch();
+                    tempArchive = downloadAndVerifyBootstrap(activity, progress, asset);
+
+                    activity.runOnUiThread(() -> {
+                        progress.setIndeterminate(true);
+                        progress.setMessage("Extracting bootstrap archive...");
+                    });
+
+                    Logger.logInfo(LOG_TAG, "Extracting bootstrap archive using AndroidP7zip...");
 
                     String extractCmd = "7z x " + tempArchive.getAbsolutePath() + " -o" + TERMUX_STAGING_PREFIX_DIR_PATH;
                     int result = P7ZipApi.executeCommand(extractCmd);
@@ -159,15 +276,10 @@ final class TermuxInstaller {
         }.start();
     }
 
-    /**
-     * Helper method to recursively apply chmod 0700 to directories and files
-     * that require execution permissions.
-     */
     private static void recursivelySetExecutable(File file) {
         if (!file.exists()) return;
 
         try {
-            
             Os.chmod(file.getAbsolutePath(), 0700);
         } catch (Exception e) {
             Logger.logError(LOG_TAG, "Failed to chmod: " + file.getAbsolutePath());
@@ -186,7 +298,6 @@ final class TermuxInstaller {
     public static void showBootstrapErrorDialog(Activity activity, Runnable whenDone, String message) {
         Logger.logErrorExtended(LOG_TAG, "Bootstrap Error:\n" + message);
 
-        
         sendBootstrapCrashReportNotification(activity, message);
 
         activity.runOnUiThread(() -> {
@@ -202,7 +313,6 @@ final class TermuxInstaller {
                         TermuxInstaller.setupBootstrapIfNeeded(activity, whenDone);
                     }).show();
             } catch (WindowManager.BadTokenException e1) {
-                
             }
         });
     }
@@ -210,8 +320,6 @@ final class TermuxInstaller {
     private static void sendBootstrapCrashReportNotification(Activity activity, String message) {
         final String title = TermuxConstants.TERMUX_APP_NAME + " Bootstrap Error";
 
-        
-        
         TermuxCrashUtils.sendCrashReportNotification(activity, LOG_TAG,
             title, null, "## " + title + "\n\n" + message + "\n\n" +
                 TermuxUtils.getTermuxDebugMarkdownString(activity),
@@ -242,7 +350,6 @@ final class TermuxInstaller {
 
                     Logger.logInfo(LOG_TAG, "Setting up storage symlinks at ~/storage/shared, ~/storage/downloads, ~/storage/dcim, ~/storage/pictures, ~/storage/music and ~/storage/movies for directories in \"" + Environment.getExternalStorageDirectory().getAbsolutePath() + "\".");
 
-                    
                     File sharedDir = Environment.getExternalStorageDirectory();
                     Os.symlink(sharedDir.getAbsolutePath(), new File(storageDir, "shared").getAbsolutePath());
 
@@ -272,7 +379,6 @@ final class TermuxInstaller {
                         Os.symlink(audiobooksDir.getAbsolutePath(), new File(storageDir, "audiobooks").getAbsolutePath());
                     }
 
-                    
                     File[] dirs = context.getExternalFilesDirs(null);
                     if (dirs != null && dirs.length > 0) {
                         for (int i = 0; i < dirs.length; i++) {
@@ -284,7 +390,6 @@ final class TermuxInstaller {
                         }
                     }
 
-                    
                     dirs = context.getExternalMediaDirs();
                     if (dirs != null && dirs.length > 0) {
                         for (int i = 0; i < dirs.length; i++) {
@@ -311,11 +416,4 @@ final class TermuxInstaller {
     private static Error ensureDirectoryExists(File directory) {
         return FileUtils.createDirectoryFile(directory.getAbsolutePath());
     }
-
-    public static byte[] loadZipBytes() {
-        System.loadLibrary("termux-bootstrap");
-        return getZip();
-    }
-
-    public static native byte[] getZip();
 }

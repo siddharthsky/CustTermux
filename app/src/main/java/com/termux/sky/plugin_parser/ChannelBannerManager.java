@@ -1,5 +1,6 @@
 package com.termux.sky.plugin_parser;
 
+import android.annotation.SuppressLint;
 import android.app.UiModeManager;
 import android.content.Context;
 import android.content.res.Configuration;
@@ -15,11 +16,17 @@ import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.TextClock;
 import android.widget.TextView;
 
 import com.bumptech.glide.Glide;
 import com.termux.R;
+import com.termux.sky.hanaplayer.EpgManager;
+
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
 
 public class ChannelBannerManager {
 
@@ -31,6 +38,10 @@ public class ChannelBannerManager {
     private final Handler hideHandler = new Handler(Looper.getMainLooper());
     private final Runnable hideRunnable;
     private final float density;
+    private final LinearLayout epgContainer;
+    private final TextView epgTitleView;
+    private final ProgressBar epgProgressBar;
+    private final SimpleDateFormat epgTimeFormat = new SimpleDateFormat("h:mm a", Locale.getDefault());
 
     private static final long AUTO_HIDE_MS = 3500;
 
@@ -84,13 +95,18 @@ public class ChannelBannerManager {
         logoParams.rightMargin = dp(isTv ? 20 : 14);
         bannerBar.addView(logoBox, logoParams);
 
-        
-        LinearLayout centerGroup = new LinearLayout(context);
-        centerGroup.setOrientation(LinearLayout.HORIZONTAL);
-        centerGroup.setGravity(Gravity.CENTER_VERTICAL);
+
+        LinearLayout centerCol = new LinearLayout(context);
+        centerCol.setOrientation(LinearLayout.VERTICAL);
+        centerCol.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams centerParams = new LinearLayout.LayoutParams(
             0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f);
         centerParams.rightMargin = dp(16);
+
+        
+        LinearLayout titleRow = new LinearLayout(context);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
 
         numberPill = new TextView(context);
         numberPill.setTextColor(Color.parseColor("#FFD700"));
@@ -107,7 +123,7 @@ public class ChannelBannerManager {
         LinearLayout.LayoutParams pillParams = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         pillParams.rightMargin = dp(12);
-        centerGroup.addView(numberPill, pillParams);
+        titleRow.addView(numberPill, pillParams);
 
         nameView = new TextView(context);
         nameView.setTextColor(Color.WHITE);
@@ -116,10 +132,36 @@ public class ChannelBannerManager {
         nameView.setMaxLines(1);
         nameView.setEllipsize(TextUtils.TruncateAt.END);
         nameView.setShadowLayer(4f, 0f, 2f, Color.BLACK);
-        centerGroup.addView(nameView, new LinearLayout.LayoutParams(
+        titleRow.addView(nameView, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        bannerBar.addView(centerGroup, centerParams);
+        centerCol.addView(titleRow);
+
+        
+        epgContainer = new LinearLayout(context);
+        epgContainer.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams epgContParams = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        epgContParams.topMargin = dp(4);
+        epgContainer.setVisibility(View.GONE);
+
+        epgTitleView = new TextView(context);
+        epgTitleView.setTextColor(Color.parseColor("#D9FFFFFF"));
+        epgTitleView.setTextSize(isTv ? 15 : 12);
+        epgTitleView.setMaxLines(1);
+        epgTitleView.setEllipsize(TextUtils.TruncateAt.END);
+        epgContainer.addView(epgTitleView);
+
+        epgProgressBar = new ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal);
+        epgProgressBar.setMax(100);
+        epgProgressBar.setProgressTintList(android.content.res.ColorStateList.valueOf(Color.parseColor("#FFD700")));
+        epgProgressBar.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.parseColor("#40FFFFFF")));
+        LinearLayout.LayoutParams pbParams = new LinearLayout.LayoutParams(dp(isTv ? 260 : 180), dp(4));
+        pbParams.topMargin = dp(4);
+        epgContainer.addView(epgProgressBar, pbParams);
+
+        centerCol.addView(epgContainer, epgContParams);
+        bannerBar.addView(centerCol, centerParams);
 
         
         LinearLayout timeCol = new LinearLayout(context);
@@ -169,6 +211,8 @@ public class ChannelBannerManager {
             numberPill.setVisibility(View.GONE);
         }
 
+        updateEpgInfo(channelName);
+
         if (logoUrl != null && !logoUrl.trim().isEmpty()) {
             Glide.with(context)
                 .load(logoUrl)
@@ -194,6 +238,34 @@ public class ChannelBannerManager {
         }
 
         hideHandler.postDelayed(hideRunnable, AUTO_HIDE_MS);
+    }
+
+    @SuppressLint("SetTextI18n")
+    private void updateEpgInfo(String channelName) {
+        String channelId = null;
+        if (PlaylistManager.currentList != null
+            && PlaylistManager.currentIndex >= 0
+            && PlaylistManager.currentIndex < PlaylistManager.currentList.size()) {
+            ChannelModel current = PlaylistManager.currentList.get(PlaylistManager.currentIndex);
+            if (current != null && (channelName == null || channelName.equals(current.name))) {
+                channelId = current.id;
+            }
+        }
+
+        EpgManager.EpgProgramItem live = EpgManager.getCurrentProgram(context, channelId, channelName);
+        if (live != null) {
+            String startStr = epgTimeFormat.format(new Date(live.startMs));
+            String endStr = epgTimeFormat.format(new Date(live.endMs));
+            epgTitleView.setText(live.title + "  •  " + startStr + " - " + endStr);
+
+            long total = live.endMs - live.startMs;
+            long elapsed = System.currentTimeMillis() - live.startMs;
+            int pct = (total > 0) ? (int) Math.max(0, Math.min(100, (elapsed * 100L) / total)) : 0;
+            epgProgressBar.setProgress(pct);
+            epgContainer.setVisibility(View.VISIBLE);
+        } else {
+            epgContainer.setVisibility(View.GONE);
+        }
     }
 
     public void hide() {

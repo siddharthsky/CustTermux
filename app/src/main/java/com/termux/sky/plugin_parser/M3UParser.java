@@ -96,6 +96,50 @@ public class M3UParser {
         return matcher.find() ? matcher.group(1) : "";
     }
 
+    public static List<String> extractEpgUrls(String content) {
+        List<String> urls = new ArrayList<>();
+        if (content == null || content.isEmpty()) return urls;
+
+        Pattern pattern = Pattern.compile("(?:x-tvg-url|url-tvg)=\"([^\"]+)\"", Pattern.CASE_INSENSITIVE);
+        Matcher matcher = pattern.matcher(content);
+        while (matcher.find()) {
+            String raw = matcher.group(1);
+            if (raw != null) {
+                for (String part : raw.split(",")) {
+                    String trimmed = part.trim();
+                    if (!trimmed.isEmpty() && !urls.contains(trimmed)) {
+                        urls.add(trimmed);
+                    }
+                }
+            }
+        }
+        return urls;
+    }
+
+    public static void saveEpgUrls(Context context, String port, List<String> urls) {
+        SharedPreferences prefs = context.getSharedPreferences("port_" + port, Context.MODE_PRIVATE);
+        if (urls == null || urls.isEmpty()) {
+            prefs.edit().remove("epg_urls").apply();
+        } else {
+            prefs.edit().putString("epg_urls", android.text.TextUtils.join(",", urls)).apply();
+        }
+    }
+
+    public static List<String> getEpgUrls(Context context, String port) {
+        List<String> urls = new ArrayList<>();
+        SharedPreferences prefs = context.getSharedPreferences("port_" + port, Context.MODE_PRIVATE);
+        String raw = prefs.getString("epg_urls", "");
+        if (raw != null && !raw.trim().isEmpty()) {
+            for (String part : raw.split(",")) {
+                String trimmed = part.trim();
+                if (!trimmed.isEmpty()) {
+                    urls.add(trimmed);
+                }
+            }
+        }
+        return urls;
+    }
+
     // ==========================================
     // SHAREDPREFERENCES
     // ==========================================

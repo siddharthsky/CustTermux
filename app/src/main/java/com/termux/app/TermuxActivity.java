@@ -481,6 +481,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         updateAllPlaylistsInBackground(this);
         TxUtils.checkPluginAndStartService(this,8180, true, TxVerify.isPremium(this));
 
+//        new java.io.File(getFilesDir(), "epg_cache.json").delete(); getSharedPreferences("epg_prefs", MODE_PRIVATE).edit().clear().apply();
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
         // Load termux shared preferences

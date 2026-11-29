@@ -133,6 +133,49 @@ public class HanaPlayerActivity extends AppCompatActivity {
 
     private final Object cacheLock = new Object();
     private volatile boolean isFetchingMissingInBg = false;
+    private boolean isEpgGuideMode = false;
+    private EpgGuideAdapter epgAdapter;
+    private LinearLayout epgHeaderBar;
+
+    private TextView epgNowBadge;
+
+    private long lastBackPressTime = 0;
+    private final Handler epgClockHandler = new Handler(Looper.getMainLooper());
+    private final Runnable epgClockRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (isEpgGuideMode && epgAdapter != null) {
+                float density = getResources().getDisplayMetrics().density;
+                epgAdapter.updateNowLinePosition(density);
+                updateEpgNowBadge(density);
+            }
+            epgClockHandler.postDelayed(this, 60_000L); // Tick every 1 minute
+        }
+    };
+
+    private void updateEpgNowBadge(float density) {
+        if (epgNowBadge == null || epgAdapter == null) return;
+        java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault());
+        epgNowBadge.setText(sdf.format(new java.util.Date()));
+        if (epgNowBadge.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) epgNowBadge.getLayoutParams();
+            lp.leftMargin = Math.max(0, epgAdapter.getNowOffsetPx(density) - (int) (28 * density));
+            epgNowBadge.setLayoutParams(lp);
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        epgClockHandler.removeCallbacks(epgClockRunnable);
+        epgClockHandler.post(epgClockRunnable);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        epgClockHandler.removeCallbacks(epgClockRunnable);
+    }
 
 
     @SuppressLint("SetTextI18n")
@@ -143,6 +186,7 @@ public class HanaPlayerActivity extends AppCompatActivity {
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
         isLaunch = prefs.getBoolean("auto_launch_channel", false);
         currentSortMode = prefs.getInt("sort_mode", 0);
+        isEpgGuideMode = prefs.getBoolean("epg_guide_layout", false);
 
         float density = getResources().getDisplayMetrics().density;
 
@@ -372,6 +416,10 @@ public class HanaPlayerActivity extends AppCompatActivity {
 
 
         loadingView = createSkeletonGrid(density);
+        epgAdapter = new EpgGuideAdapter(displayList, this::onChannelClick, this::onChannelLongClick);
+        epgHeaderBar = createEpgTimeHeader(density);
+        epgHeaderBar.setVisibility(isEpgGuideMode ? View.VISIBLE : View.GONE);
+        root.addView(epgHeaderBar);
         root.addView(loadingView);
 
         recyclerView = new RecyclerView(this);
@@ -396,6 +444,7 @@ public class HanaPlayerActivity extends AppCompatActivity {
 
         adapter = new HanaChannelAdapter(displayList, this::onChannelClick, this::onChannelLongClick);
         recyclerView.setAdapter(adapter);
+        applyLayoutMode();
         LinearLayout.LayoutParams rvParams = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             0, 1.0f);
@@ -847,6 +896,32 @@ public class HanaPlayerActivity extends AppCompatActivity {
                 return true;
             }
         }
+        if (isEpgGuideMode
+            && event.getAction() == KeyEvent.ACTION_DOWN
+            && event.getKeyCode() == KeyEvent.KEYCODE_DPAD_DOWN
+            && epgAdapter != null
+            && recyclerView != null) {
+            View focused = getCurrentFocus();
+            if (isDescendantOf(focused, groupChipGroup)) {
+                float density = getResources().getDisplayMetrics().density;
+                if (epgAdapter.focusFirstRowLiveCard(recyclerView, density)) {
+                    return true;
+                }
+            }
+        }
+
+        if (isEpgGuideMode
+            && event.getAction() == KeyEvent.ACTION_DOWN
+            && event.getKeyCode() == KeyEvent.KEYCODE_DPAD_LEFT
+            && event.getRepeatCount() == 4
+            && epgAdapter != null
+            && !epgAdapter.isPastScrollUnlocked()
+            && isDescendantOf(getCurrentFocus(), recyclerView)) {
+            epgAdapter.unlockPastScroll();
+            Toast.makeText(this, "Past EPG unlocked", Toast.LENGTH_SHORT).show();
+            return true;
+        }
+
         return super.dispatchKeyEvent(event);
     }
 
@@ -1008,6 +1083,11 @@ public class HanaPlayerActivity extends AppCompatActivity {
         final int GRID_SETTINGS_ID = 1002;
         MenuItem gridItem = popup.getMenu().add(0, GRID_SETTINGS_ID, 0, "Grid Settings");
 
+        final int EPG_GUIDE_ID = 1007;
+        MenuItem epgGuideItem = popup.getMenu().add(0, EPG_GUIDE_ID, 0, "EPG Guide Layout");
+        epgGuideItem.setCheckable(true);
+        epgGuideItem.setChecked(isEpgGuideMode);
+
         final int REFETCH_ALL_ID = 1003;
         popup.getMenu().add(0, REFETCH_ALL_ID, 0, "Refetch All Playlists");
 
@@ -1066,6 +1146,19 @@ public class HanaPlayerActivity extends AppCompatActivity {
                 return true;
             }
 
+            if (id == EPG_GUIDE_ID) {
+                isEpgGuideMode = !isEpgGuideMode;
+                prefs.edit().putBoolean("epg_guide_layout", isEpgGuideMode).apply();
+                applyLayoutMode();
+                if (isEpgGuideMode) {
+                    EpgManager.syncEpgIfNeeded(this, false, () -> runOnUiThread(() -> {
+                        if (epgAdapter != null) epgAdapter.notifyDataSetChanged();
+                    }));
+                }
+                Toast.makeText(this, isEpgGuideMode ? "EPG Guide Layout ON" : "Grid Layout ON", Toast.LENGTH_SHORT).show();
+                return true;
+            }
+
             if (id == REARRANGE_ID) {
                 isRearrangeMode = !isRearrangeMode;
                 rearrangeBanner.setVisibility(isRearrangeMode ? View.VISIBLE : View.GONE);
@@ -1109,6 +1202,166 @@ public class HanaPlayerActivity extends AppCompatActivity {
         });
 
         popup.show();
+    }
+
+    private void applyLayoutMode() {
+        float density = getResources().getDisplayMetrics().density;
+        if (isEpgGuideMode) {
+            recyclerView.setLayoutManager(new androidx.recyclerview.widget.LinearLayoutManager(this) {
+                @Override
+                protected void calculateExtraLayoutSpace(@NonNull RecyclerView.State state, @NonNull int[] extraLayoutSpace) {
+                    int extraPx = (int) (300 * density);
+                    extraLayoutSpace[0] = extraPx;
+                    extraLayoutSpace[1] = extraPx;
+                }
+
+                @Override
+                public View onInterceptFocusSearch(@NonNull View focused, int direction) {
+                    if (direction == View.FOCUS_DOWN) {
+                        View row = findContainingItemView(focused);
+                        if (row != null) {
+                            int pos = getPosition(row);
+                            if (pos >= getItemCount() - 1 || findViewByPosition(pos + 1) == null) {
+                                return focused;
+                            }
+                        }
+                    }
+                    return super.onInterceptFocusSearch(focused, direction);
+                }
+            });
+            recyclerView.setAdapter(epgAdapter);
+            if (epgHeaderBar != null) epgHeaderBar.setVisibility(View.VISIBLE);
+            epgAdapter.refreshTimelineBounds();
+            epgAdapter.updateList(displayList);
+            recyclerView.post(() -> epgAdapter.scrollToNow(density));
+        } else {
+            int savedColumns = prefs.getInt("grid_columns", 0);
+            int spanCount;
+            if (savedColumns > 0) {
+                spanCount = savedColumns;
+            } else {
+                int screenWidthPx = getResources().getDisplayMetrics().widthPixels;
+                int itemWidthPx = (int) (120 * density);
+                spanCount = Math.max(2, screenWidthPx / itemWidthPx);
+            }
+            recyclerView.setLayoutManager(new GridLayoutManager(this, spanCount) {
+                @Override
+                protected void calculateExtraLayoutSpace(@NonNull RecyclerView.State state, @NonNull int[] extraLayoutSpace) {
+                    int extraPx = (int) (350 * density);
+                    extraLayoutSpace[0] = extraPx;
+                    extraLayoutSpace[1] = extraPx;
+                }
+
+                @Override
+                public View onInterceptFocusSearch(@NonNull View focused, int direction) {
+                    if (direction == View.FOCUS_DOWN) {
+                        View item = findContainingItemView(focused);
+                        if (item != null) {
+                            int pos = getPosition(item);
+                            int count = getItemCount();
+                            int span = getSpanCount();
+                            int currentRow = pos / span;
+                            int lastRow = (count - 1) / span;
+                            int targetPos = Math.min(pos + span, count - 1);
+
+
+                            if (currentRow >= lastRow || findViewByPosition(targetPos) == null) {
+                                return focused;
+                            }
+                        }
+                    }
+                    return super.onInterceptFocusSearch(focused, direction);
+                }
+            });
+            recyclerView.setAdapter(adapter);
+            if (epgHeaderBar != null) epgHeaderBar.setVisibility(View.GONE);
+            adapter.updateList(displayList);
+        }
+    }
+
+    private LinearLayout createEpgTimeHeader(float density) {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setFocusable(false);
+        bar.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        bar.setBackgroundColor(Color.parseColor("#0B1120"));
+        bar.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            (int) (34 * density)
+        ));
+
+        TextView leftLabel = new TextView(this);
+        leftLabel.setText("Guide");
+        leftLabel.setTextColor(Color.parseColor("#9BA6BC"));
+        leftLabel.setTextSize(13);
+        leftLabel.setTypeface(null, Typeface.BOLD);
+        leftLabel.setGravity(Gravity.CENTER);
+        leftLabel.setLayoutParams(new LinearLayout.LayoutParams(
+            (int) (EpgGuideAdapter.LEFT_COLUMN_DP * density),
+            ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+        bar.addView(leftLabel);
+
+        EpgGuideAdapter.SyncedHorizontalScrollView headerScroll =
+            new EpgGuideAdapter.SyncedHorizontalScrollView(this);
+        headerScroll.setFocusable(false);
+        headerScroll.setFocusableInTouchMode(false);
+        headerScroll.setHorizontalScrollBarEnabled(false);
+        headerScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        headerScroll.setLayoutParams(new LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.MATCH_PARENT, 1f
+        ));
+
+        long startMs = epgAdapter.getTimelineStartMs();
+        long endMs = epgAdapter.getTimelineEndMs();
+        int totalWidthPx = (int) (((endMs - startMs) / 60000L) * EpgGuideAdapter.DP_PER_MINUTE * density);
+
+        FrameLayout rulerFrame = new FrameLayout(this);
+        rulerFrame.setLayoutParams(new FrameLayout.LayoutParams(
+            totalWidthPx, ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+
+        java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault());
+        long slotMs = 30L * 60 * 1000;
+        for (long t = startMs; t < endMs; t += slotMs) {
+            int leftPx = (int) (((t - startMs) / 60000L) * EpgGuideAdapter.DP_PER_MINUTE * density);
+            TextView tick = new TextView(this);
+            tick.setText(sdf.format(new java.util.Date(t)));
+            tick.setTextColor(Color.parseColor("#9BA6BC"));
+            tick.setTextSize(12);
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            lp.leftMargin = leftPx + (int) (4 * density);
+            lp.gravity = Gravity.CENTER_VERTICAL;
+            rulerFrame.addView(tick, lp);
+        }
+
+
+        epgNowBadge = new TextView(this);
+        TextView nowBadge = epgNowBadge;
+        nowBadge.setText(sdf.format(new java.util.Date()));
+        nowBadge.setTextColor(Color.BLACK);
+        nowBadge.setTextSize(12);
+        nowBadge.setTypeface(null, Typeface.BOLD);
+        nowBadge.setPadding((int) (8 * density), (int) (2 * density), (int) (8 * density), (int) (2 * density));
+        GradientDrawable badgeBg = new GradientDrawable();
+        badgeBg.setColor(Color.parseColor("#FFB74D"));
+        badgeBg.setCornerRadius(6f * density);
+        nowBadge.setBackground(badgeBg);
+
+        FrameLayout.LayoutParams nowLp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        nowLp.leftMargin = Math.max(0, epgAdapter.getNowOffsetPx(density) - (int) (28 * density));
+        nowLp.gravity = Gravity.CENTER_VERTICAL;
+        rulerFrame.addView(nowBadge, nowLp);
+
+        headerScroll.addView(rulerFrame);
+        epgAdapter.attachHeaderScroller(headerScroll);
+        bar.addView(headerScroll);
+        return bar;
     }
 
     private void showFavNumbersDialog() {
@@ -1357,6 +1610,7 @@ public class HanaPlayerActivity extends AppCompatActivity {
                             }
 
                             M3UParser.saveToPrefs(this, portStr, newChannels);
+                            M3UParser.saveEpgUrls(this, portStr, M3UParser.extractEpgUrls(content));
                         }
                     }
 
@@ -1892,6 +2146,7 @@ public class HanaPlayerActivity extends AppCompatActivity {
                         }
                         channels = M3UParser.parse(content != null ? content : "");
                         M3UParser.saveToPrefs(this, portStr, channels);
+                        M3UParser.saveEpgUrls(this, portStr, M3UParser.extractEpgUrls(content));
                     }
 
                     if (channels != null && !channels.isEmpty()) {
@@ -2038,7 +2293,7 @@ public class HanaPlayerActivity extends AppCompatActivity {
                         }
                     }
 
-                    // If NOT in Favorites tab, download missing playlists now (existing behavior)
+
                     if (!isFavTab && !missingPlugins.isEmpty()) {
                         runOnUiThread(() -> {
                             loadingView.setVisibility(View.VISIBLE);
@@ -2053,6 +2308,7 @@ public class HanaPlayerActivity extends AppCompatActivity {
                             }
                             List<ChannelModel> channels = M3UParser.parse(content != null ? content : "");
                             M3UParser.saveToPrefs(this, portStr, channels);
+                            M3UParser.saveEpgUrls(this, portStr, M3UParser.extractEpgUrls(content));
 
                             if (channels != null && !channels.isEmpty()) {
                                 for (ChannelModel cm : channels) {
@@ -2073,10 +2329,10 @@ public class HanaPlayerActivity extends AppCompatActivity {
                 snapshot = new ArrayList<>(allChannelsCache);
             }
 
-            // Render immediately (for Favorites, this has zero network wait and no skeleton loader)
+
             renderTabData(snapshot, portsWithData);
 
-            // If in Favorites tab and some plugins weren't cached yet, fetch them silently in background
+
             if (isFavTab && !missingPlugins.isEmpty() && !isFetchingMissingInBg) {
                 fetchMissingPluginsInBackground(missingPlugins, portsWithData);
             }
@@ -2096,6 +2352,7 @@ public class HanaPlayerActivity extends AppCompatActivity {
                     }
                     List<ChannelModel> channels = M3UParser.parse(content != null ? content : "");
                     M3UParser.saveToPrefs(this, portStr, channels);
+                    M3UParser.saveEpgUrls(this, portStr, M3UParser.extractEpgUrls(content));
 
                     if (channels != null && !channels.isEmpty()) {
                         for (ChannelModel cm : channels) {
@@ -2252,6 +2509,33 @@ public class HanaPlayerActivity extends AppCompatActivity {
             prefs.getString("fav_start_number", "001")
         );
         adapter.updateList(displayList);
+
+        if (epgAdapter != null) {
+            epgAdapter.setFavNumberConfig(
+                selectedPorts.contains("Favorites"),
+                prefs.getBoolean("fav_show_numbers", false),
+                prefs.getString("fav_start_number", "001")
+            );
+
+
+            if (epgHeaderBar != null && epgHeaderBar.getChildCount() > 0) {
+                float density = getResources().getDisplayMetrics().density;
+                View guideLabel = epgHeaderBar.getChildAt(0);
+                ViewGroup.LayoutParams glp = guideLabel.getLayoutParams();
+                int newWidth = (int) (epgAdapter.getActiveLeftColumnDp() * density);
+                if (glp.width != newWidth) {
+                    glp.width = newWidth;
+                    guideLabel.setLayoutParams(glp);
+                }
+            }
+
+            epgAdapter.updateList(displayList);
+
+            if (isEpgGuideMode && recyclerView != null) {
+                float density = getResources().getDisplayMetrics().density;
+                recyclerView.post(() -> epgAdapter.resetToNow(density));
+            }
+        }
     }
 
     private void toggleSearch() {
@@ -2698,6 +2982,7 @@ public class HanaPlayerActivity extends AppCompatActivity {
         }).start();
     }
 
+    @SuppressLint("NotifyDataSetChanged")
     private void proceedWithInitialization() {
         initChips();
         loadActiveData();
@@ -2705,12 +2990,59 @@ public class HanaPlayerActivity extends AppCompatActivity {
 
         new Thread(() -> {
             ChannelDataManager.syncChannelsIfNeeded(getApplicationContext(), "5006");
+            ChannelDataManager.isCatchupAvailable(getApplicationContext(), "");
         }).start();
+        EpgManager.syncEpgIfNeeded(getApplicationContext(), false, () -> runOnUiThread(() -> {
+            if (isEpgGuideMode && epgAdapter != null) {
+                epgAdapter.notifyDataSetChanged();
+            }
+        }));
     }
+    private boolean isDescendantOf(View view, ViewGroup parent) {
+        if (view == null || parent == null) return false;
+        android.view.ViewParent p = view.getParent();
+        while (p != null) {
+            if (p == parent) return true;
+            p = p.getParent();
+        }
+        return false;
+    }
+
 
     @Override
     protected void onDestroy() {
         dismissServerStartingDialog();
+        epgClockHandler.removeCallbacks(epgClockRunnable);
         super.onDestroy();
+    }
+
+    @Override
+    public void onBackPressed() {
+        long now = System.currentTimeMillis();
+        if (now - lastBackPressTime < 2000) {
+            super.onBackPressed();
+            return;
+        }
+
+        lastBackPressTime = now;
+        Toast.makeText(this, "Press back again to exit", Toast.LENGTH_SHORT).show();
+        focusSelectedPluginChip();
+    }
+
+    private void focusSelectedPluginChip() {
+        if (chipGroup == null) return;
+        View fallback = null;
+        for (int i = 0; i < chipGroup.getChildCount(); i++) {
+            View child = chipGroup.getChildAt(i);
+            if (child.getVisibility() != View.VISIBLE) continue;
+            if (fallback == null) fallback = child;
+            if (child instanceof Chip && ((Chip) child).isChecked()) {
+                child.requestFocus();
+                return;
+            }
+        }
+        if (fallback != null) {
+            fallback.requestFocus();
+        }
     }
 }

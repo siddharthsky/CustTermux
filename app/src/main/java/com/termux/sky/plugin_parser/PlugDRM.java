@@ -204,6 +204,7 @@ public class PlugDRM extends AppCompatActivity {
                     }
                 }
                 M3UParser.saveToPrefs(this, port, channels);
+                M3UParser.saveEpgUrls(this, port, M3UParser.extractEpgUrls(content));
             }
 
             this.fullList = channels;

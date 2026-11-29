@@ -773,7 +773,7 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
                 .setTrackSelector(trackSelector)
                 .build();
 
-            player.addAnalyticsListener(new EventLogger("DRM_PLAYER"));
+//            player.addAnalyticsListener(new EventLogger("DRM_PLAYER"));
 
             applySavedTrackPreferences();
 
