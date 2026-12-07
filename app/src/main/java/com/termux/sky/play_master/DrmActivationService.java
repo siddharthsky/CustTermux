@@ -36,8 +36,10 @@ import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executors;
 
@@ -111,6 +113,11 @@ public class DrmActivationService extends Service {
         SharedPreferences prefs = getSharedPreferences("port_" + targetPort, Context.MODE_PRIVATE);
         String dashManifestUrl = prefs.getString("ch_0_url", "");
         String clearKeyLicenseUrl = prefs.getString("ch_0_lic_key", "");
+        String licenseType = prefs.getString("ch_0_lic_type", "");
+        String userAgent = prefs.getString("ch_0_ua", "");
+        String cookie = prefs.getString("ch_0_cookie", "");
+        String origin = prefs.getString("ch_0_origin", "");
+        String referer = prefs.getString("ch_0_referer", "");
 
         if (dashManifestUrl.isEmpty() || clearKeyLicenseUrl.isEmpty()) {
             Log.e(TAG, "Phase 1: Existing URLs missing. Moving to Phase 2 directly.");
@@ -118,7 +125,7 @@ public class DrmActivationService extends Service {
         } else {
             Log.d(TAG, "Phase 1: Found existing URLs. Attempting activation...");
 
-            startPlaybackSequence(dashManifestUrl, clearKeyLicenseUrl, false, new PlaybackCallback() {
+            startPlaybackSequence(dashManifestUrl, clearKeyLicenseUrl, licenseType, userAgent, cookie, origin, referer, false, new PlaybackCallback() {
                 @Override
                 public void onSuccess() {
                     Log.d(TAG, "Phase 1 Success: Server activated. Fetching new data silently to update cache.");
@@ -187,6 +194,11 @@ public class DrmActivationService extends Service {
         SharedPreferences prefs = getSharedPreferences("port_" + targetPort, Context.MODE_PRIVATE);
         String dashManifestUrl = prefs.getString("ch_0_url", "");
         String clearKeyLicenseUrl = prefs.getString("ch_0_lic_key", "");
+        String licenseType = prefs.getString("ch_0_lic_type", "");
+        String userAgent = prefs.getString("ch_0_ua", "");
+        String cookie = prefs.getString("ch_0_cookie", "");
+        String origin = prefs.getString("ch_0_origin", "");
+        String referer = prefs.getString("ch_0_referer", "");
 
         if (dashManifestUrl.isEmpty() || clearKeyLicenseUrl.isEmpty()) {
             Log.e(TAG, "Phase 3: New URLs missing. Stopping service.");
@@ -194,7 +206,7 @@ public class DrmActivationService extends Service {
         } else {
             Log.d(TAG, "Phase 3: Found new URLs. Activating...");
 
-            startPlaybackSequence(dashManifestUrl, clearKeyLicenseUrl, true, new PlaybackCallback() {
+            startPlaybackSequence(dashManifestUrl, clearKeyLicenseUrl, licenseType, userAgent, cookie, origin, referer, true, new PlaybackCallback() {
                 @Override
                 public void onSuccess() {
                     Log.d(TAG, "Phase 3 Success: DRM Sequence Complete.");
@@ -210,7 +222,7 @@ public class DrmActivationService extends Service {
         }
     }
 
-    private void startPlaybackSequence(String dashManifestUrl, String clearKeyLicenseUrl, boolean isLastTry, PlaybackCallback callback) {
+    private void startPlaybackSequence(String dashManifestUrl, String clearKeyLicenseUrl, String licenseType, String userAgent, String cookie, String origin, String referer, boolean isLastTry, PlaybackCallback callback) {
         releasePlayer();
 
         player = new ExoPlayer.Builder(this).build();
@@ -267,8 +279,30 @@ public class DrmActivationService extends Service {
         });
 
         try {
-            MediaItem.DrmConfiguration drmConfig = new MediaItem.DrmConfiguration.Builder(C.CLEARKEY_UUID)
+            boolean isWidevine = clearKeyLicenseUrl.toLowerCase().contains("widevine")
+                || clearKeyLicenseUrl.toLowerCase().contains("wv")
+                || clearKeyLicenseUrl.toLowerCase().contains("/key/")
+                || clearKeyLicenseUrl.toLowerCase().contains("/license/")
+                || clearKeyLicenseUrl.toLowerCase().contains("_key")
+                || clearKeyLicenseUrl.toLowerCase().contains("allowip")
+                || (licenseType != null && licenseType.toLowerCase().contains("widevine"));
+
+            if (clearKeyLicenseUrl.toLowerCase().contains("clearkey")) {
+                isWidevine = false;
+            }
+
+            java.util.UUID drmUuid = isWidevine ? C.WIDEVINE_UUID : C.CLEARKEY_UUID;
+
+            Map<String, String> headers = new HashMap<>();
+            String finalUserAgent = (userAgent != null && !userAgent.isEmpty()) ? userAgent : "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36";
+            headers.put("User-Agent", finalUserAgent);
+            if (origin != null && !origin.isEmpty()) headers.put("Origin", origin);
+            if (referer != null && !referer.isEmpty()) headers.put("Referer", referer);
+            if (cookie != null && !cookie.isEmpty()) headers.put("Cookie", cookie);
+
+            MediaItem.DrmConfiguration drmConfig = new MediaItem.DrmConfiguration.Builder(drmUuid)
                 .setLicenseUri(clearKeyLicenseUrl)
+                .setLicenseRequestHeaders(headers)
                 .setMultiSession(true)
                 .build();
 
@@ -278,7 +312,11 @@ public class DrmActivationService extends Service {
                 .setDrmConfiguration(drmConfig)
                 .build();
 
-            DefaultHttpDataSource.Factory dataSourceFactory = new DefaultHttpDataSource.Factory();
+            DefaultHttpDataSource.Factory dataSourceFactory = new DefaultHttpDataSource.Factory()
+                .setUserAgent(finalUserAgent)
+                .setAllowCrossProtocolRedirects(true)
+                .setDefaultRequestProperties(headers);
+
             DashMediaSource mediaSource = new DashMediaSource.Factory(dataSourceFactory)
                 .createMediaSource(mediaItem);
 

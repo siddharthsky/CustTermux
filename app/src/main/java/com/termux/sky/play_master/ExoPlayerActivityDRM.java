@@ -685,10 +685,14 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
                 .setDataSourceFactory(dataSourceFactory);
 
         if (licenseUrl != null && !licenseUrl.isEmpty()) {
+            String licenseType = getIntent() != null ? getIntent().getStringExtra("license_type") : null;
             boolean isWidevine = licenseUrl.toLowerCase().contains("widevine")
                 || licenseUrl.toLowerCase().contains("wv")
                 || licenseUrl.toLowerCase().contains("/key/")
-                || licenseUrl.toLowerCase().contains("/license/");
+                || licenseUrl.toLowerCase().contains("/license/")
+                || licenseUrl.toLowerCase().contains("_key")
+                || licenseUrl.toLowerCase().contains("allowip")
+                || (licenseType != null && licenseType.toLowerCase().contains("widevine"));
 
             if (licenseUrl.toLowerCase().contains("clearkey")) {
                 isWidevine = false;
