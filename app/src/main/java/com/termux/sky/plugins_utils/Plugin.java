@@ -15,6 +15,8 @@ public class Plugin {
     public String[] pkg;
     public String post_install_script;
     public Boolean updatable;
+    public Boolean experimental;
+    public String version;
     public String start;
     public Boolean tool;
     public Boolean app_start_url;

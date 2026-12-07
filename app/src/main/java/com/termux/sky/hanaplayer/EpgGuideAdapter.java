@@ -21,6 +21,7 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.bumptech.glide.Glide;
 import com.termux.R;
+import com.termux.sky.TxUtils;
 import com.termux.sky.plugin_parser.ChannelModel;
 
 import java.text.SimpleDateFormat;
@@ -40,6 +41,15 @@ public class EpgGuideAdapter extends RecyclerView.Adapter<EpgGuideAdapter.VH> {
     private List<ChannelModel> list;
     private final HanaChannelAdapter.OnChannelClickListener clickListener;
     private final HanaChannelAdapter.OnChannelLongClickListener longClickListener;
+    private OnProgramClickListener programClickListener;
+
+    public interface OnProgramClickListener {
+        void onProgramClick(ChannelModel channel, EpgManager.EpgProgramItem program, boolean isLive);
+    }
+
+    public void setProgramClickListener(OnProgramClickListener listener) {
+        this.programClickListener = listener;
+    }
 
     private boolean isFavoritesTab = false;
     private boolean showFavNumbers = false;
@@ -55,7 +65,7 @@ public class EpgGuideAdapter extends RecyclerView.Adapter<EpgGuideAdapter.VH> {
     private final SimpleDateFormat timeFormat = new SimpleDateFormat("h:mm a", Locale.getDefault());
 
     public static final int PAST_MARGIN_DP = 120; 
-    private boolean isPastScrollUnlocked = false;
+    private boolean isPastScrollUnlocked = true;
     private int minLockedScrollX = 0;
 
     public static final int LEFT_COLUMN_NO_NUM_DP = 76; 
@@ -76,7 +86,7 @@ public class EpgGuideAdapter extends RecyclerView.Adapter<EpgGuideAdapter.VH> {
     public void refreshTimelineBounds() {
         long now = System.currentTimeMillis();
         long snappedNow = (now / (3600L * 1000)) * (3600L * 1000);
-        this.timelineStartMs = snappedNow - (2L * 60 * 60 * 1000);  
+        this.timelineStartMs = snappedNow - (12L * 60 * 60 * 1000);  
         this.timelineEndMs = snappedNow + (12L * 60 * 60 * 1000);   
     }
 
@@ -110,8 +120,18 @@ public class EpgGuideAdapter extends RecyclerView.Adapter<EpgGuideAdapter.VH> {
         }
     }
 
+    private boolean isTvDevice(Context context) {
+        if (context == null) return false;
+        android.app.UiModeManager uiModeManager = (android.app.UiModeManager) context.getSystemService(Context.UI_MODE_SERVICE);
+        return uiModeManager != null && uiModeManager.getCurrentModeType() == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION;
+    }
+
     public void resetToNow(float density) {
-        isPastScrollUnlocked = false;
+        Context ctx = (headerScroller != null) ? headerScroller.getContext() : null;
+        if (ctx == null && !attachedScrollers.isEmpty()) {
+            ctx = attachedScrollers.iterator().next().getContext();
+        }
+        this.isPastScrollUnlocked = !isTvDevice(ctx);
         updateNowLinePosition(density);
         scrollToNow(density);
     }
@@ -214,10 +234,17 @@ public class EpgGuideAdapter extends RecyclerView.Adapter<EpgGuideAdapter.VH> {
 
     @SuppressLint("NotifyDataSetChanged")
     public void setFavNumberConfig(boolean isFavoritesTab, boolean showNumbers, String startNumberStr) {
+        setFavNumberConfig(isFavoritesTab, showNumbers, startNumberStr, true);
+    }
+
+    @SuppressLint("NotifyDataSetChanged")
+    public void setFavNumberConfig(boolean isFavoritesTab, boolean showNumbers, String startNumberStr, boolean notify) {
         this.isFavoritesTab = isFavoritesTab;
         this.showFavNumbers = showNumbers;
         this.favStartNumberStr = (startNumberStr == null || startNumberStr.trim().isEmpty()) ? "001" : startNumberStr.trim();
-        notifyDataSetChanged();
+        if (notify) {
+            notifyDataSetChanged();
+        }
     }
 
     private String formatChannelNumber(ChannelModel channel, int position) {
@@ -341,6 +368,9 @@ public class EpgGuideAdapter extends RecyclerView.Adapter<EpgGuideAdapter.VH> {
     @Override
     public void onBindViewHolder(@NonNull VH holder, int position) {
         Context ctx = holder.itemView.getContext();
+        if (!isTvDevice(ctx)) {
+            isPastScrollUnlocked = true;
+        }
         float density = ctx.getResources().getDisplayMetrics().density;
         ChannelModel channel = list.get(position);
 
@@ -368,16 +398,23 @@ public class EpgGuideAdapter extends RecyclerView.Adapter<EpgGuideAdapter.VH> {
 
         holder.favStar.setVisibility(channel.isFavorite ? View.VISIBLE : View.GONE);
 
-        Glide.with(ctx)
-            .load(channel.logo)
-            .override(120, 120)
-            .placeholder(R.drawable.tx_broken_image)
-            .dontAnimate()
-            .into(holder.logo);
+        if (TxUtils.isValidContextForGlide(ctx)) {
+            try {
+                Glide.with(ctx)
+                    .load(channel.logo)
+                    .format(com.bumptech.glide.load.DecodeFormat.PREFER_RGB_565)
+                    .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.ALL)
+                    .override(120, 120)
+                    .placeholder(R.drawable.tx_broken_image)
+                    .dontAnimate()
+                    .into(holder.logo);
+            } catch (Exception ignored) {}
+        }
 
         holder.timelineFrame.removeAllViews();
         List<EpgManager.EpgProgramItem> programs = EpgManager.getProgramsForChannel(ctx, channel);
 
+        boolean channelHasCatchup = channel.hasCatchup();
         long now = System.currentTimeMillis();
         int cardHeight = (int) ((ROW_HEIGHT_DP - 10) * density);
         int cardGap = (int) (3 * density);
@@ -397,9 +434,11 @@ public class EpgGuideAdapter extends RecyclerView.Adapter<EpgGuideAdapter.VH> {
                 if (widthPx < (int) (24 * density)) widthPx = (int) (24 * density);
 
                 boolean isLive = (now >= prog.startMs && now < prog.endMs);
+                boolean isPast = prog.endMs <= now;
+                boolean showCatchupIcon = channelHasCatchup && (isPast || isLive);
                 String timeLabel = timeFormat.format(new Date(prog.startMs));
 
-                View card = buildProgramCard(ctx, density, channel, prog.title, timeLabel, isLive, widthPx, cardHeight);
+                View card = buildProgramCard(ctx, density, channel, prog, prog.title, timeLabel, isLive, showCatchupIcon, widthPx, cardHeight);
                 FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(widthPx, cardHeight);
                 lp.leftMargin = leftPx;
                 lp.gravity = Gravity.CENTER_VERTICAL;
@@ -438,7 +477,7 @@ public class EpgGuideAdapter extends RecyclerView.Adapter<EpgGuideAdapter.VH> {
     private void addNoProgramBlocks(Context ctx, float density, FrameLayout timelineFrame,
                                     ChannelModel channel, long fromMs, long toMs,
                                     long now, int cardHeight, int cardGap) {
-        long blockMs = 2L * 60 * 60 * 1000; 
+        long blockMs = 2L * 60 * 60 * 1000;
         for (long t = fromMs; t < toMs; t += blockMs) {
             long blockEnd = Math.min(t + blockMs, toMs);
             int leftPx = (int) (((float) (t - timelineStartMs) / 60000L) * DP_PER_MINUTE * density);
@@ -446,7 +485,7 @@ public class EpgGuideAdapter extends RecyclerView.Adapter<EpgGuideAdapter.VH> {
             if (widthPx < (int) (24 * density)) widthPx = (int) (24 * density);
 
             boolean isLive = (now >= t && now < blockEnd);
-            View card = buildProgramCard(ctx, density, channel, "No program found", channel.name, isLive, widthPx, cardHeight);
+            View card = buildProgramCard(ctx, density, channel, null, "No program found", channel.name, isLive, false, widthPx, cardHeight);
             FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(widthPx, cardHeight);
             lp.leftMargin = leftPx;
             lp.gravity = Gravity.CENTER_VERTICAL;
@@ -455,20 +494,17 @@ public class EpgGuideAdapter extends RecyclerView.Adapter<EpgGuideAdapter.VH> {
     }
 
     private View buildProgramCard(Context ctx, float density, ChannelModel channel,
-                                  String title, String subtitle, boolean isLive, int widthPx, int heightPx) {
-        LinearLayout card = new LinearLayout(ctx);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setGravity(Gravity.CENTER_VERTICAL);
-        int padH = (int) (10 * density);
-        int padV = (int) (6 * density);
-        card.setPadding(padH, padV, padH, padV);
+                                  EpgManager.EpgProgramItem program,
+                                  String title, String subtitle, boolean isLive,
+                                  boolean showCatchupIcon, int widthPx, int heightPx) {
+        FrameLayout card = new FrameLayout(ctx);
         card.setFocusable(true);
         card.setFocusableInTouchMode(true);
         card.setClickable(true);
         card.setLongClickable(true);
 
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-            card.setDefaultFocusHighlightEnabled(false); 
+            card.setDefaultFocusHighlightEnabled(false);
         }
 
         int defaultBgColor = isLive ? Color.parseColor("#243047") : Color.parseColor("#182032");
@@ -477,6 +513,37 @@ public class EpgGuideAdapter extends RecyclerView.Adapter<EpgGuideAdapter.VH> {
         normalBg.setCornerRadius(8f * density);
         card.setBackground(normalBg);
 
+        LinearLayout content = new LinearLayout(ctx);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER_VERTICAL);
+        int padH = (int) (10 * density);
+        int padV = (int) (6 * density);
+        content.setPadding(padH, padV, padH, padV);
+        card.addView(content, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+
+        LinearLayout titleRow = new LinearLayout(ctx);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
+        ImageView catchupIcon = null;
+        if (showCatchupIcon) {
+            catchupIcon = new ImageView(ctx);
+            int iconSize = (int) (14 * density);
+            LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(iconSize, iconSize);
+            iconLp.rightMargin = (int) (4 * density);
+            catchupIcon.setLayoutParams(iconLp);
+            catchupIcon.setImageResource(R.drawable.ic_catchup_epg);
+            catchupIcon.setColorFilter(Color.parseColor("#9BA6BC"));
+            titleRow.addView(catchupIcon);
+        }
+
         TextView tvTitle = new TextView(ctx);
         tvTitle.setText(title);
         tvTitle.setTextColor(Color.WHITE);
@@ -484,7 +551,11 @@ public class EpgGuideAdapter extends RecyclerView.Adapter<EpgGuideAdapter.VH> {
         tvTitle.setTypeface(null, Typeface.BOLD);
         tvTitle.setMaxLines(1);
         tvTitle.setEllipsize(TextUtils.TruncateAt.END);
-        card.addView(tvTitle);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tvTitle.setLayoutParams(titleLp);
+        titleRow.addView(tvTitle);
+
+        content.addView(titleRow);
 
         TextView tvTime = new TextView(ctx);
         tvTime.setText(subtitle != null ? subtitle : "");
@@ -492,9 +563,33 @@ public class EpgGuideAdapter extends RecyclerView.Adapter<EpgGuideAdapter.VH> {
         tvTime.setTextSize(12);
         tvTime.setMaxLines(1);
         tvTime.setEllipsize(TextUtils.TruncateAt.END);
-        card.addView(tvTime);
+        content.addView(tvTime);
 
-        card.setOnClickListener(v -> clickListener.onClick(channel));
+        View underline = null;
+        if (showCatchupIcon) {
+            underline = new View(ctx);
+            underline.setBackgroundColor(Color.parseColor("#80FFFFFF"));
+            FrameLayout.LayoutParams lineLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                (int) (1.5f * density)
+            );
+            lineLp.gravity = Gravity.BOTTOM;
+            lineLp.leftMargin = (int) (10 * density);
+            lineLp.rightMargin = (int) (10 * density);
+            lineLp.bottomMargin = (int) (3 * density);
+            card.addView(underline, lineLp);
+        }
+
+        final ImageView finalCatchupIcon = catchupIcon;
+        final View finalUnderline = underline;
+
+        card.setOnClickListener(v -> {
+            if (programClickListener != null) {
+                programClickListener.onProgramClick(channel, program, isLive);
+            } else {
+                clickListener.onClick(channel);
+            }
+        });
         card.setOnLongClickListener(v -> {
             longClickListener.onLongClick(channel);
             return true;
@@ -505,15 +600,27 @@ public class EpgGuideAdapter extends RecyclerView.Adapter<EpgGuideAdapter.VH> {
             bg.setCornerRadius(8f * density);
             if (hasFocus) {
                 bg.setColor(Color.parseColor("#2E3B55"));
-                bg.setStroke((int) (3 * density), Color.parseColor("#FFD700")); 
+                bg.setStroke((int) (3 * density), Color.parseColor("#FFD700"));
                 tvTitle.setTextColor(Color.parseColor("#FFD700"));
                 tvTime.setTextColor(Color.WHITE);
+                if (finalCatchupIcon != null) {
+                    finalCatchupIcon.setColorFilter(Color.parseColor("#FFD700"));
+                }
+                if (finalUnderline != null) {
+                    finalUnderline.setBackgroundColor(Color.parseColor("#FFD700"));
+                }
                 v.setElevation(8f * density);
                 v.animate().scaleX(1.03f).scaleY(1.03f).setDuration(150).start();
             } else {
                 bg.setColor(defaultBgColor);
                 tvTitle.setTextColor(Color.WHITE);
                 tvTime.setTextColor(Color.parseColor("#9BA6BC"));
+                if (finalCatchupIcon != null) {
+                    finalCatchupIcon.setColorFilter(Color.parseColor("#9BA6BC"));
+                }
+                if (finalUnderline != null) {
+                    finalUnderline.setBackgroundColor(Color.parseColor("#80FFFFFF"));
+                }
                 v.setElevation(0f);
                 v.animate().scaleX(1.0f).scaleY(1.0f).setDuration(150).start();
             }
@@ -527,7 +634,12 @@ public class EpgGuideAdapter extends RecyclerView.Adapter<EpgGuideAdapter.VH> {
     public void onViewRecycled(@NonNull VH holder) {
         super.onViewRecycled(holder);
         attachedScrollers.remove(holder.scroller);
-        Glide.with(holder.itemView.getContext()).clear(holder.logo);
+        Context context = holder.itemView.getContext();
+        if (TxUtils.isValidContextForGlide(context)) {
+            try {
+                Glide.with(context).clear(holder.logo);
+            } catch (Exception ignored) {}
+        }
     }
 
     @Override

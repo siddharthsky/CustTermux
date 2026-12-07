@@ -25,6 +25,7 @@ import com.termux.R;
 
 public class TxStartupChecker {
 
+    private static final String LOG_TAG = "TxStartupChecker";
     private final Activity activity;
 
     private static final String PREF = "settings";
@@ -33,50 +34,83 @@ public class TxStartupChecker {
     private static final int MAX_CANCELS = 3;
 
     private AlertDialog dialog;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private Runnable pendingRunnable;
 
     public TxStartupChecker(Activity activity) {
         this.activity = activity;
     }
 
     public void startPermissionFlow() {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
+
         SharedPreferences prefs = activity.getSharedPreferences(PREF, MODE_PRIVATE);
         boolean isSetupDone = prefs.getBoolean("setup_done", false);
 
         if (isSetupDone) {
-            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            if (pendingRunnable != null) {
+                handler.removeCallbacks(pendingRunnable);
+            }
+            pendingRunnable = () -> {
                 if (!activity.isFinishing() && !activity.isDestroyed()) {
                     checkOverlayPermission();
                 }
-            }, 1000);
+            };
+            handler.postDelayed(pendingRunnable, 1000);
         } else {
             Log.d("SkyLog", "Setup not done, skipping permission flow");
         }
     }
 
     private void applyCustomTheming(AlertDialog dialog) {
-        dialog.show();
-        Button posButton = dialog.getButton(DialogInterface.BUTTON_POSITIVE);
-        Button negButton = dialog.getButton(DialogInterface.BUTTON_NEGATIVE);
-
-        if (posButton != null) {
-            posButton.setBackgroundTintList(null);
-            posButton.setBackgroundResource(R.drawable.golden_focus_selector);
-            posButton.setTextColor(android.graphics.Color.WHITE);
-            posButton.setFocusable(true);
-            posButton.requestFocus();
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            return;
         }
+        try {
+            dialog.show();
+            Button posButton = dialog.getButton(DialogInterface.BUTTON_POSITIVE);
+            Button negButton = dialog.getButton(DialogInterface.BUTTON_NEGATIVE);
 
-        if (negButton != null) {
-            negButton.setBackgroundTintList(null);
-            negButton.setBackgroundResource(R.drawable.golden_focus_selector);
-            negButton.setTextColor(android.graphics.Color.WHITE);
-            negButton.setFocusable(true);
+            if (posButton != null) {
+                posButton.setBackgroundTintList(null);
+                posButton.setBackgroundResource(R.drawable.golden_focus_selector);
+                posButton.setTextColor(android.graphics.Color.WHITE);
+                posButton.setFocusable(true);
+                posButton.requestFocus();
+            }
+
+            if (negButton != null) {
+                negButton.setBackgroundTintList(null);
+                negButton.setBackgroundResource(R.drawable.golden_focus_selector);
+                negButton.setTextColor(android.graphics.Color.WHITE);
+                negButton.setFocusable(true);
+            }
+        } catch (Exception e) {
+            Log.e(LOG_TAG, "Error showing dialog", e);
+        }
+    }
+
+    private void dismissDialog() {
+        if (dialog != null) {
+            try {
+                if (dialog.isShowing()) {
+                    dialog.dismiss();
+                }
+            } catch (Exception ignored) {
+            }
+            dialog = null;
         }
     }
 
     /* ================= OVERLAY (WIZARD STYLE) ================= */
 
     private void checkOverlayPermission() {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
+
         if (hasOverlayPermission()) {
             checkStoragePermission();
             return;
@@ -94,14 +128,21 @@ public class TxStartupChecker {
     }
 
     private void showOverlayDialog(int cancelCount) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
         if (dialog != null && dialog.isShowing()) return;
+
+        dismissDialog();
 
         dialog = new AlertDialog.Builder(activity, R.style.GoldenFocusDialogTheme)
             .setTitle("Overlay Permission")
             .setMessage("Required to run terminal sessions properly.")
             .setCancelable(false)
-            .setPositiveButton("Allow", (d, w) -> requestOverlay())
+            .setPositiveButton("Allow", (d, w) -> {
+                dismissDialog();
+                requestOverlay();
+            })
             .setNegativeButton("Cancel", (d, w) -> {
+                dismissDialog();
                 SharedPreferences prefs = activity.getSharedPreferences(PREF, MODE_PRIVATE);
                 prefs.edit().putInt(KEY_OVERLAY_CANCEL, cancelCount + 1).apply();
                 checkStoragePermission();
@@ -112,7 +153,6 @@ public class TxStartupChecker {
     }
 
     private void requestOverlay() {
-        
         try {
             Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                 Uri.parse("package:" + activity.getPackageName()));
@@ -127,8 +167,12 @@ public class TxStartupChecker {
                         Uri.parse("package:" + activity.getPackageName()));
                     activity.startActivity(intent);
                 } catch (Exception e3) {
-                    Intent intent = new Intent(Settings.ACTION_SETTINGS);
-                    activity.startActivity(intent);
+                    try {
+                        Intent intent = new Intent(Settings.ACTION_SETTINGS);
+                        activity.startActivity(intent);
+                    } catch (Exception e4) {
+                        Log.e(LOG_TAG, "Failed to open settings for overlay permission", e4);
+                    }
                 }
             }
         }
@@ -137,6 +181,10 @@ public class TxStartupChecker {
     /* ================= STORAGE (WIZARD STYLE) ================= */
 
     private void checkStoragePermission() {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
+
         if (hasStoragePermission()) return;
 
         SharedPreferences prefs = activity.getSharedPreferences(PREF, MODE_PRIVATE);
@@ -148,14 +196,21 @@ public class TxStartupChecker {
     }
 
     private void showStorageDialog(int cancelCount) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
         if (dialog != null && dialog.isShowing()) return;
+
+        dismissDialog();
 
         dialog = new AlertDialog.Builder(activity, R.style.GoldenFocusDialogTheme)
             .setTitle("Storage Permission")
             .setMessage("Needed to access Termux files.")
             .setCancelable(false)
-            .setPositiveButton("Allow", (d, w) -> requestStorage())
+            .setPositiveButton("Allow", (d, w) -> {
+                dismissDialog();
+                requestStorage();
+            })
             .setNegativeButton("Cancel", (d, w) -> {
+                dismissDialog();
                 SharedPreferences prefs = activity.getSharedPreferences(PREF, MODE_PRIVATE);
                 prefs.edit().putInt(KEY_STORAGE_CANCEL, cancelCount + 1).apply();
             })
@@ -166,60 +221,70 @@ public class TxStartupChecker {
 
     @SuppressLint("ObsoleteSdkInt")
     private void requestStorage() {
-
-        
-        if (isAndroidTV() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            if (hasStoragePermission()) {
-                return;
-            }
-            activity.requestPermissions(
-                new String[]{ Manifest.permission.READ_EXTERNAL_STORAGE },
-                101
-            );
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
             return;
         }
-        
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        if (hasStoragePermission()) {
+            return;
+        }
 
-            if (Environment.isExternalStorageManager()) {
-                return;
+        if (isAndroidTV()) {
+            requestRuntimeStoragePermissions();
+            return;
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !isLegacyStoragePossible()) {
+            try {
+                Intent intent = new Intent(
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:" + activity.getPackageName()));
+
+                if (intent.resolveActivity(activity.getPackageManager()) != null) {
+                    activity.startActivity(intent);
+                    return;
+                }
+            } catch (Exception e) {
+                Log.w(LOG_TAG, "Failed to launch ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION with package URI", e);
             }
 
-            Intent intent = new Intent(
-                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                Uri.parse("package:" + activity.getPackageName()));
-
-            if (intent.resolveActivity(activity.getPackageManager()) != null) {
-                activity.startActivity(intent);
-                return;
-            }
-
-            intent = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
-
-            if (intent.resolveActivity(activity.getPackageManager()) != null) {
-                activity.startActivity(intent);
-                return;
+            try {
+                Intent allFilesIntent = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
+                if (allFilesIntent.resolveActivity(activity.getPackageManager()) != null) {
+                    activity.startActivity(allFilesIntent);
+                    return;
+                }
+            } catch (Exception e) {
+                Log.w(LOG_TAG, "Failed to launch ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION", e);
             }
 
             openAppSettings();
             return;
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        requestRuntimeStoragePermissions();
+    }
 
-            if (ContextCompat.checkSelfPermission(
-                activity,
-                Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                != PackageManager.PERMISSION_GRANTED) {
+    private void requestRuntimeStoragePermissions() {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
 
-                activity.requestPermissions(
-                    new String[]{
-                        Manifest.permission.READ_EXTERNAL_STORAGE,
-                        Manifest.permission.WRITE_EXTERNAL_STORAGE
-                    },
-                    101);
-            }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && getTargetSdkVersion() >= Build.VERSION_CODES.TIRAMISU) {
+            activity.requestPermissions(
+                new String[]{
+                    Manifest.permission.READ_MEDIA_IMAGES,
+                    Manifest.permission.READ_MEDIA_AUDIO,
+                    Manifest.permission.READ_MEDIA_VIDEO
+                },
+                101
+            );
+        } else {
+            activity.requestPermissions(
+                new String[]{
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                },
+                101
+            );
         }
     }
 
@@ -227,38 +292,67 @@ public class TxStartupChecker {
 
     private boolean hasStoragePermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            
             if (Environment.isExternalStorageManager()) {
                 return true;
             }
-            
-            if (isAndroidTV()) {
-                return ContextCompat.checkSelfPermission(activity, Manifest.permission.READ_EXTERNAL_STORAGE)
-                    == PackageManager.PERMISSION_GRANTED;
+            if (isAndroidTV() || isLegacyStoragePossible()) {
+                return isLegacyStoragePermissionGranted();
             }
             return false;
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            return ContextCompat.checkSelfPermission(activity, Manifest.permission.READ_EXTERNAL_STORAGE)
-                == PackageManager.PERMISSION_GRANTED;
+        } else {
+            return isLegacyStoragePermissionGranted();
         }
-        return true;
+    }
+
+    private boolean isLegacyStoragePossible() {
+        return getTargetSdkVersion() < Build.VERSION_CODES.R;
+    }
+
+    private boolean isLegacyStoragePermissionGranted() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && getTargetSdkVersion() >= Build.VERSION_CODES.TIRAMISU) {
+            boolean hasImages = ContextCompat.checkSelfPermission(activity, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED;
+            boolean hasAudio = ContextCompat.checkSelfPermission(activity, Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED;
+            boolean hasVideo = ContextCompat.checkSelfPermission(activity, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED;
+            return hasImages || hasAudio || hasVideo || ContextCompat.checkSelfPermission(activity, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+        }
+
+        boolean readGranted = ContextCompat.checkSelfPermission(activity, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+        boolean writeGranted = ContextCompat.checkSelfPermission(activity, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+        return readGranted && writeGranted;
     }
 
     private boolean hasOverlayPermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            return Settings.canDrawOverlays(activity);
+        if (isAndroidTV()) {
+            return true;
         }
-        return true;
+
+        try {
+            return Settings.canDrawOverlays(activity);
+        } catch (Exception e) {
+            Log.e(LOG_TAG, "Error checking overlay permission", e);
+            return true;
+        }
+    }
+
+    private int getTargetSdkVersion() {
+        if (activity != null && activity.getApplicationInfo() != null) {
+            return activity.getApplicationInfo().targetSdkVersion;
+        }
+        return Build.VERSION_CODES.KITKAT;
     }
 
     private void openAppSettings() {
-        Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
-        intent.setData(Uri.parse("package:" + activity.getPackageName()));
-        activity.startActivity(intent);
+        try {
+            Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            intent.setData(Uri.parse("package:" + activity.getPackageName()));
+            activity.startActivity(intent);
+        } catch (Exception e) {
+            Log.e(LOG_TAG, "Failed to open app settings", e);
+        }
     }
 
     private boolean isAndroidTV() {
-        return activity.getPackageManager().hasSystemFeature(PackageManager.FEATURE_LEANBACK);
+        return TxUtils.isTVDevice(activity);
     }
 
     public void onResumeCheck() {

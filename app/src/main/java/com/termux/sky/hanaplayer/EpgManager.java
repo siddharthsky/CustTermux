@@ -2,6 +2,8 @@ package com.termux.sky.hanaplayer;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 
 import com.termux.sky.plugin_parser.ChannelModel;
@@ -47,12 +49,37 @@ public class EpgManager {
     private static final String PREF_NAME = "epg_prefs";
     private static final String KEY_LAST_FETCH = "last_epg_fetch_time";
     private static final String CACHE_FILE_NAME = "epg_cache.json";
-    private static final long CACHE_EXPIRY_MS = 4L * 60 * 60 * 1000;
     private static final long ONE_DAY_MS = 24L * 60 * 60 * 1000;
+
+    public static final String KEY_REFRESH_INTERVAL_HOURS = "epg_refresh_interval_hours";
+    public static final int DEFAULT_REFRESH_INTERVAL_HOURS = 4;
+    public static final int[] REFRESH_INTERVAL_OPTIONS_HOURS = {2, 4, 6, 12, 18, 24};
+
+    public static int getRefreshIntervalHours(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        return prefs.getInt(KEY_REFRESH_INTERVAL_HOURS, DEFAULT_REFRESH_INTERVAL_HOURS);
+    }
+
+    public static void setRefreshIntervalHours(Context context, int hours) {
+        SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        prefs.edit().putInt(KEY_REFRESH_INTERVAL_HOURS, hours).apply();
+    }
+
+    public static long getCacheExpiryMs(Context context) {
+        int hours = getRefreshIntervalHours(context);
+        return hours * 60L * 60L * 1000L;
+    }
 
     private static final Object LOCK = new Object();
     private static Map<String, List<EpgProgramItem>> memoryCache = null;
     private static volatile boolean isSyncing = false;
+    private static final Handler mainHandler = new Handler(Looper.getMainLooper());
+
+    private static void notifyCallbackOnMainThread(EpgSyncCallback callback) {
+        if (callback != null) {
+            mainHandler.post(callback::onEpgUpdated);
+        }
+    }
 
     public static class EpgProgramItem {
         public final String title;
@@ -77,7 +104,8 @@ public class EpgManager {
         long lastFetch = prefs.getLong(KEY_LAST_FETCH, 0);
         File cacheFile = new File(context.getFilesDir(), CACHE_FILE_NAME);
 
-        boolean isExpired = (System.currentTimeMillis() - lastFetch) > CACHE_EXPIRY_MS
+        long cacheExpiryMs = getCacheExpiryMs(context);
+        boolean isExpired = (System.currentTimeMillis() - lastFetch) > cacheExpiryMs
             || isDifferentDay(lastFetch, System.currentTimeMillis());
 
 
@@ -85,7 +113,7 @@ public class EpgManager {
         if (!forceRefresh && cacheFile.exists() && !isExpired) {
             new Thread(() -> {
                 ensureCacheLoaded(context);
-                if (callback != null) callback.onEpgUpdated();
+                notifyCallbackOnMainThread(callback);
             }).start();
             return;
         }
@@ -130,7 +158,7 @@ public class EpgManager {
                 Log.e(TAG, "EPG sync failed", e);
             } finally {
                 isSyncing = false;
-                if (callback != null) callback.onEpgUpdated();
+                notifyCallbackOnMainThread(callback);
             }
         }).start();
     }
@@ -145,36 +173,79 @@ public class EpgManager {
             || c1.get(java.util.Calendar.DAY_OF_YEAR) != c2.get(java.util.Calendar.DAY_OF_YEAR);
     }
 
+    public static String sanitizeChannelName(String name) {
+        if (name == null || name.trim().isEmpty()) return "";
+        String s = name.toLowerCase(Locale.US);
+        s = s.replaceAll("\\[.*?\\]", " ");
+        s = s.replaceAll("\\(.*?\\)", " ");
+        s = s.replaceAll("^[a-z]{2,3}\\s*[:|\\-]\\s*", " ");
+        s = s.replaceAll("\\b(fhd|uhd|hd|sd|4k|1080p|720p|hevc|h265|raw|vip)\\b", " ");
+        s = s.replaceAll("[^a-z0-9\\s]", " ");
+        return s.replaceAll("\\s+", " ").trim();
+    }
+
     public static List<EpgProgramItem> getProgramsForChannel(Context context, ChannelModel channel) {
         ensureCacheLoaded(context);
         synchronized (LOCK) {
             if (memoryCache == null || memoryCache.isEmpty() || channel == null) {
                 return Collections.emptyList();
             }
+
+            // 1. Try tvg-id match
             if (channel.id != null && !channel.id.trim().isEmpty()) {
-                List<EpgProgramItem> byId = memoryCache.get(channel.id.trim().toLowerCase(Locale.US));
+                String idKey = channel.id.trim().toLowerCase(Locale.US);
+                List<EpgProgramItem> byId = memoryCache.get(idKey);
                 if (byId != null && !byId.isEmpty()) return byId;
             }
+
+            // 2. Try tvg-name match
+            if (channel.tvgName != null && !channel.tvgName.trim().isEmpty()) {
+                String tvgNameKey = channel.tvgName.trim().toLowerCase(Locale.US);
+                List<EpgProgramItem> byTvgName = memoryCache.get(tvgNameKey);
+                if (byTvgName != null && !byTvgName.isEmpty()) return byTvgName;
+            }
+
+            // 3. Try channel name match
             if (channel.name != null && !channel.name.trim().isEmpty()) {
-                List<EpgProgramItem> byName = memoryCache.get(channel.name.trim().toLowerCase(Locale.US));
+                String nameKey = channel.name.trim().toLowerCase(Locale.US);
+                List<EpgProgramItem> byName = memoryCache.get(nameKey);
                 if (byName != null && !byName.isEmpty()) return byName;
             }
+
+            // 4. Try sanitized tvg-id match
+            if (channel.id != null && !channel.id.trim().isEmpty()) {
+                String sanitizedId = sanitizeChannelName(channel.id);
+                if (!sanitizedId.isEmpty()) {
+                    List<EpgProgramItem> bySanId = memoryCache.get(sanitizedId);
+                    if (bySanId != null && !bySanId.isEmpty()) return bySanId;
+                }
+            }
+
+            // 5. Try sanitized tvg-name match
+            if (channel.tvgName != null && !channel.tvgName.trim().isEmpty()) {
+                String sanitizedTvg = sanitizeChannelName(channel.tvgName);
+                if (!sanitizedTvg.isEmpty()) {
+                    List<EpgProgramItem> bySanTvg = memoryCache.get(sanitizedTvg);
+                    if (bySanTvg != null && !bySanTvg.isEmpty()) return bySanTvg;
+                }
+            }
+
+            // 6. Try sanitized channel name match
+            if (channel.name != null && !channel.name.trim().isEmpty()) {
+                String sanitizedName = sanitizeChannelName(channel.name);
+                if (!sanitizedName.isEmpty()) {
+                    List<EpgProgramItem> bySanName = memoryCache.get(sanitizedName);
+                    if (bySanName != null && !bySanName.isEmpty()) return bySanName;
+                }
+            }
+
             return Collections.emptyList();
         }
     }
 
-    public static EpgProgramItem getCurrentProgram(Context context, String channelId, String channelName) {
-        ensureCacheLoaded(context);
-        List<EpgProgramItem> programs = null;
-        synchronized (LOCK) {
-            if (memoryCache == null || memoryCache.isEmpty()) return null;
-            if (channelId != null && !channelId.trim().isEmpty()) {
-                programs = memoryCache.get(channelId.trim().toLowerCase(Locale.US));
-            }
-            if ((programs == null || programs.isEmpty()) && channelName != null && !channelName.trim().isEmpty()) {
-                programs = memoryCache.get(channelName.trim().toLowerCase(Locale.US));
-            }
-        }
+    public static EpgProgramItem getCurrentProgram(Context context, ChannelModel channel) {
+        if (channel == null) return null;
+        List<EpgProgramItem> programs = getProgramsForChannel(context, channel);
         if (programs == null || programs.isEmpty()) return null;
 
         long now = System.currentTimeMillis();
@@ -184,6 +255,13 @@ public class EpgManager {
             }
         }
         return null;
+    }
+
+    public static EpgProgramItem getCurrentProgram(Context context, String channelId, String channelName) {
+        ChannelModel temp = new ChannelModel();
+        temp.id = channelId != null ? channelId : "";
+        temp.name = channelName != null ? channelName : "";
+        return getCurrentProgram(context, temp);
     }
 
     private static Set<String> collectAllEpgUrls(Context context) {
@@ -196,21 +274,20 @@ public class EpgManager {
         for (Plugin p : plugins) {
             if (p.tool != null && p.tool) continue;
             String portStr = String.valueOf(p.port);
-            List<String> portUrls = M3UParser.getEpgUrls(context, portStr);
 
-            
             String migratedKey = "epg_header_checked_" + portStr;
-            if (portUrls.isEmpty() && !epgPrefs.getBoolean(migratedKey, false)) {
+            if (M3UParser.getEpgUrls(context, portStr).isEmpty() && !epgPrefs.getBoolean(migratedKey, false)) {
                 String header = fetchM3uHeader(p.playlist);
                 if (header != null && !header.isEmpty()) {
-                    portUrls = M3UParser.extractEpgUrls(header);
-                    if (!portUrls.isEmpty()) {
-                        M3UParser.saveEpgUrls(context, portStr, portUrls);
+                    List<String> extracted = M3UParser.extractEpgUrls(header);
+                    if (!extracted.isEmpty()) {
+                        M3UParser.saveEpgUrls(context, portStr, extracted);
                     }
-                    
                     epgPrefs.edit().putBoolean(migratedKey, true).apply();
                 }
             }
+
+            List<String> portUrls = M3UParser.getAllActiveEpgUrls(context, portStr);
 
             for (String rawUrl : portUrls) {
                 String key = normalizeUrlKey(rawUrl);
@@ -308,10 +385,30 @@ public class EpgManager {
             String currentTitle = null;
             boolean inProgramme = false;
 
+            String currentChannelIdTag = null;
+            boolean inChannelTag = false;
+
+            Map<String, List<EpgProgramItem>> rawProgrammeMap = new HashMap<>();
+            Map<String, String> displayNameToIdMap = new HashMap<>();
+
             while (eventType != XmlPullParser.END_DOCUMENT) {
                 if (eventType == XmlPullParser.START_TAG) {
                     String tag = parser.getName();
-                    if ("programme".equalsIgnoreCase(tag)) {
+                    if ("channel".equalsIgnoreCase(tag)) {
+                        currentChannelIdTag = parser.getAttributeValue(null, "id");
+                        inChannelTag = (currentChannelIdTag != null && !currentChannelIdTag.trim().isEmpty());
+                    } else if (inChannelTag && "display-name".equalsIgnoreCase(tag)) {
+                        String displayName = parser.nextText();
+                        if (displayName != null && !displayName.trim().isEmpty()) {
+                            String normId = currentChannelIdTag.trim().toLowerCase(Locale.US);
+                            String normName = displayName.trim().toLowerCase(Locale.US);
+                            displayNameToIdMap.put(normName, normId);
+                            String sanitizedName = sanitizeChannelName(displayName);
+                            if (!sanitizedName.isEmpty()) {
+                                displayNameToIdMap.put(sanitizedName, normId);
+                            }
+                        }
+                    } else if ("programme".equalsIgnoreCase(tag)) {
                         currentChannel = parser.getAttributeValue(null, "channel");
                         currentStart = parseXmltvTime(parser.getAttributeValue(null, "start"));
                         currentEnd = parseXmltvTime(parser.getAttributeValue(null, "stop"));
@@ -325,13 +422,17 @@ public class EpgManager {
                         }
                     }
                 } else if (eventType == XmlPullParser.END_TAG) {
-                    if ("programme".equalsIgnoreCase(parser.getName()) && inProgramme) {
+                    String tag = parser.getName();
+                    if ("channel".equalsIgnoreCase(tag)) {
+                        inChannelTag = false;
+                        currentChannelIdTag = null;
+                    } else if ("programme".equalsIgnoreCase(tag) && inProgramme) {
                         if (currentTitle != null && !currentTitle.trim().isEmpty()) {
                             String key = currentChannel.trim().toLowerCase(Locale.US);
-                            List<EpgProgramItem> list = resultMap.get(key);
+                            List<EpgProgramItem> list = rawProgrammeMap.get(key);
                             if (list == null) {
                                 list = new ArrayList<>();
-                                resultMap.put(key, list);
+                                rawProgrammeMap.put(key, list);
                             }
                             list.add(new EpgProgramItem(currentTitle.trim(), currentStart, currentEnd));
                         }
@@ -339,6 +440,32 @@ public class EpgManager {
                     }
                 }
                 eventType = parser.next();
+            }
+
+            // Post-process XMLTV raw maps into resultMap
+            for (Map.Entry<String, List<EpgProgramItem>> entry : rawProgrammeMap.entrySet()) {
+                String xmlChannelId = entry.getKey();
+                List<EpgProgramItem> items = entry.getValue();
+
+                resultMap.put(xmlChannelId, items);
+
+                String sanitizedXmlId = sanitizeChannelName(xmlChannelId);
+                if (!sanitizedXmlId.isEmpty()) {
+                    if (!resultMap.containsKey(sanitizedXmlId)) {
+                        resultMap.put(sanitizedXmlId, items);
+                    }
+                }
+            }
+
+            for (Map.Entry<String, String> entry : displayNameToIdMap.entrySet()) {
+                String displayNameKey = entry.getKey();
+                String targetId = entry.getValue();
+                List<EpgProgramItem> items = rawProgrammeMap.get(targetId);
+                if (items != null && !items.isEmpty()) {
+                    if (!resultMap.containsKey(displayNameKey)) {
+                        resultMap.put(displayNameKey, items);
+                    }
+                }
             }
         } catch (Exception e) {
             Log.e(TAG, "Failed parsing EPG from " + urlStr + ": " + e.getMessage());
@@ -363,6 +490,11 @@ public class EpgManager {
         if (raw == null || raw.trim().isEmpty()) return -1;
         String s = raw.trim();
         try {
+            // Normalize ISO 8601 offset format (e.g. "+02:00" -> "+0200")
+            if (s.matches(".*[+-]\\d{2}:\\d{2}$")) {
+                int colonIdx = s.lastIndexOf(':');
+                s = s.substring(0, colonIdx) + s.substring(colonIdx + 1);
+            }
             if (s.length() >= 19 && (s.contains("+") || s.contains("-"))) {
                 SimpleDateFormat sdf = new SimpleDateFormat("yyyyMMddHHmmss Z", Locale.US);
                 Date d = sdf.parse(s);
@@ -436,5 +568,19 @@ public class EpgManager {
                 Log.e(TAG, "Error loading epg_cache.json", e);
             }
         }
+    }
+
+    public static void clearCache(Context context) {
+        synchronized (LOCK) {
+            memoryCache = null;
+        }
+        File file = new File(context.getFilesDir(), CACHE_FILE_NAME);
+        if (file.exists()) {
+            file.delete();
+        }
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .apply();
     }
 }

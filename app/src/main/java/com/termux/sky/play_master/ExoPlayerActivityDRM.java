@@ -19,6 +19,8 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.activity.ComponentActivity;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 import androidx.annotation.NonNull;
 import androidx.annotation.OptIn;
 import androidx.core.view.WindowCompat;
@@ -63,6 +65,7 @@ import com.termux.sky.plugins_utils.Plugin;
 import com.termux.sky.plugins_utils.PluginStorage;
 import com.termux.sky.tv_home_preview.RecentChannelsManager;
 import com.termux.sky.plugin_parser.ChannelBannerManager;
+import com.termux.sky.plugin_parser.ControllerBannerManager;
 import com.termux.sky.plugin_parser.ChannelModel;
 import com.termux.sky.plugin_parser.M3UParser;
 import com.termux.sky.plugin_parser.PlaylistManager;
@@ -88,13 +91,31 @@ import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
 
 import android.media.audiofx.LoudnessEnhancer;
+import android.app.PendingIntent;
+import android.app.PictureInPictureParams;
+import android.app.RemoteAction;
+import android.content.BroadcastReceiver;
+import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.graphics.drawable.Icon;
+import android.os.Build;
+import android.util.Rational;
+import androidx.media3.common.VideoSize;
 
 @UnstableApi
 public class ExoPlayerActivityDRM extends ComponentActivity {
+    private static final String ACTION_PIP_PREV = "com.termux.sky.play_master.PIP_PREV";
+    private static final String ACTION_PIP_NEXT = "com.termux.sky.play_master.PIP_NEXT";
+    private static final String ACTION_PIP_PLAY_PAUSE = "com.termux.sky.play_master.PIP_PLAY_PAUSE";
+
+    private BroadcastReceiver pipReceiver;
+
     private ExoPlayer player;
     private PlayerView playerView;
     private ChannelBannerManager bannerManager;
+    private ControllerBannerManager controllerBannerManager;
     private DefaultTrackSelector trackSelector;
+    private boolean isApplyingSavedPreferences = false;
 
     private android.os.Handler zapHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private Runnable zapRunnable;
@@ -119,6 +140,7 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
     private String lastAttemptedUrl = null;
     private int currentFormatTrackIndex = FORMAT_AUTO;
     private int currentFormatAttempts = 0;
+    private int codecRetryCount = 0;
     private static final int FORMAT_AUTO = -1;
     private static final int FORMAT_DASH = 0;
     private static final int FORMAT_HLS = 1;
@@ -243,6 +265,13 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
         UiModeManager uiModeManager = (UiModeManager) getSystemService(Context.UI_MODE_SERVICE);
         boolean isTv = uiModeManager.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION;
 
+        if (!isTv && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(this, new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 101);
+            }
+        }
+
         playerView.setControllerAutoShow(false);
         playerView.hideController();
         if (!isTv) {
@@ -255,11 +284,44 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
         playerView.setShowFastForwardButton(false);
         playerView.setShowRewindButton(false);
 
+        PlaybackNotificationHelper.setMediaSessionActionListener(new PlaybackNotificationHelper.MediaSessionActionListener() {
+            @Override
+            public void onPlay() {
+                if (player != null) {
+                    player.play();
+                }
+            }
+
+            @Override
+            public void onPause() {
+                if (player != null) {
+                    player.pause();
+                }
+            }
+
+            @Override
+            public void onSkipToPrevious() {
+                changeChannel(-1);
+            }
+
+            @Override
+            public void onSkipToNext() {
+                changeChannel(1);
+            }
+        });
+
         playerView.setControllerVisibilityListener(
             (PlayerView.ControllerVisibilityListener) visibility -> {
                 controllerVisible = visibility == View.VISIBLE;
-                if (controllerVisible && bannerManager != null) {
-                    bannerManager.hide();
+                if (controllerVisible) {
+                    if (bannerManager != null) {
+                        bannerManager.hide();
+                    }
+                    updateControllerBanner();
+                } else {
+                    if (controllerBannerManager != null) {
+                        controllerBannerManager.hide();
+                    }
                 }
             }
         );
@@ -309,6 +371,32 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
             controlGroup.addView(btnCC, nextButtonIndex + 4);
             controlGroup.addView(btnVolDown, nextButtonIndex + 5);
             controlGroup.addView(btnVolUp, nextButtonIndex + 6);
+
+            boolean isCurrentProgram = getIntent().getBooleanExtra("is_current_program", false);
+
+            if (isCurrentProgram) {
+                ImageButton btnStartBeginning = createCustomControl(nextButton, R.drawable.ic_catchup_epg, v -> {
+                    String catchupStartUrl = getIntent().getStringExtra("catchup_start_url");
+                    if (catchupStartUrl != null && !catchupStartUrl.isEmpty()) {
+                        ChannelModel catchupChannel = new ChannelModel();
+                        catchupChannel.url = catchupStartUrl;
+                        catchupChannel.name = getIntent().getStringExtra("name");
+                        catchupChannel.logo = getIntent().getStringExtra("logo_url");
+                        catchupChannel.licenseKey = getIntent().getStringExtra("license_key");
+                        catchupChannel.licenseType = getIntent().getStringExtra("license_type");
+                        catchupChannel.manifestType = getIntent().getStringExtra("manifest_type");
+                        catchupChannel.userAgent = getIntent().getStringExtra("user_agent");
+                        catchupChannel.cookie = getIntent().getStringExtra("cookie");
+                        processAndPlayChannel(catchupChannel);
+                        Toast.makeText(ExoPlayerActivityDRM.this, "Starting from beginning...", Toast.LENGTH_SHORT).show();
+                    } else if (player != null) {
+                        player.seekTo(0);
+                        Toast.makeText(ExoPlayerActivityDRM.this, "Starting from beginning...", Toast.LENGTH_SHORT).show();
+                    }
+                });
+                btnStartBeginning.setContentDescription("Start from Beginning");
+                controlGroup.addView(btnStartBeginning, nextButtonIndex + 7);
+            }
         }
 
         int savedScale = prefs.getInt("global_screen_scale", AspectRatioFrameLayout.RESIZE_MODE_FIT);
@@ -400,6 +488,7 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
 //// ------------------------------
 
         bannerManager = new ChannelBannerManager(root);
+        controllerBannerManager = new ControllerBannerManager(root);
 
         boolean shouldShow = getIntent().getBooleanExtra("show_banner", true);
         String name = getIntent().getStringExtra("name");
@@ -429,6 +518,42 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
             syncPlaylistIndex(videoUrl, videoName);
             processIncomingUrl(videoUrl, licenseUrl, intentUserAgent, intentCookie, isFromHome);
         }
+
+        pipReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (intent == null || intent.getAction() == null) return;
+                switch (intent.getAction()) {
+                    case ACTION_PIP_PREV:
+                        changeChannel(-1);
+                        updatePipParams();
+                        break;
+                    case ACTION_PIP_NEXT:
+                        changeChannel(1);
+                        updatePipParams();
+                        break;
+                    case ACTION_PIP_PLAY_PAUSE:
+                        if (player != null) {
+                            if (player.isPlaying()) {
+                                player.pause();
+                            } else {
+                                player.play();
+                            }
+                            updatePipParams();
+                        }
+                        break;
+                }
+            }
+        };
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(ACTION_PIP_PREV);
+        filter.addAction(ACTION_PIP_NEXT);
+        filter.addAction(ACTION_PIP_PLAY_PAUSE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(pipReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(pipReceiver, filter);
+        }
     }
 
     @NonNull
@@ -438,13 +563,29 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
         button.setBackgroundResource(R.drawable.img_btn_selector);
         button.setColorFilter(android.graphics.Color.WHITE);
         button.setScaleType(android.widget.ImageView.ScaleType.CENTER_INSIDE);
-        button.setLayoutParams(template.getLayoutParams());
-        button.setPadding(
-            template.getPaddingLeft(),
-            template.getPaddingTop(),
-            template.getPaddingRight(),
-            template.getPaddingBottom()
-        );
+
+        float density = getResources().getDisplayMetrics().density;
+        boolean isPortrait = getResources().getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT;
+
+        if (isPortrait) {
+            int buttonWidth = (int) (32 * density);
+            int buttonHeight = (int) (32 * density);
+            android.view.ViewGroup.MarginLayoutParams lp = new android.view.ViewGroup.MarginLayoutParams(buttonWidth, buttonHeight);
+            lp.leftMargin = (int) (2 * density);
+            lp.rightMargin = (int) (2 * density);
+            button.setLayoutParams(lp);
+            int p = (int) (4 * density);
+            button.setPadding(p, p, p, p);
+        } else {
+            button.setLayoutParams(template.getLayoutParams());
+            button.setPadding(
+                template.getPaddingLeft(),
+                template.getPaddingTop(),
+                template.getPaddingRight(),
+                template.getPaddingBottom()
+            );
+        }
+
         button.setOnClickListener(listener);
         button.setFocusable(true);
         return button;
@@ -497,7 +638,7 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
 
             if (isIpAddress || isLocalhost) {
                 try (Socket socket = new Socket()) {
-                    socket.connect(new InetSocketAddress("127.0.0.1", 5789), 2000);
+                    socket.connect(new InetSocketAddress("127.0.0.1", 5789), 200);
                     return 200;
                 } catch (Exception e) {
                     return -1;
@@ -549,12 +690,12 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
 
                 ensureServerIsRunning(ExoPlayerActivityDRM.this);
 
-                int maxRetries = 5;
+                int maxRetries = 15;
                 boolean retrySuccess = false;
 
                 for (int i = 0; i < maxRetries; i++) {
                     if (Thread.currentThread().isInterrupted()) return;
-                    try { Thread.sleep(2000); } catch (InterruptedException e) { return; }
+                    try { Thread.sleep(200); } catch (InterruptedException e) { return; }
 
                     int retryCode = pingUrl(videoUrl, userAgent, origin, referer);
                     if (retryCode >= 200 && retryCode < 400) {
@@ -633,6 +774,27 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
         this.currentReferer = referer;
         this.currentCookie = cookie;
 
+        Intent intent = getIntent();
+        boolean isCatchup = intent != null && (
+            intent.getBooleanExtra("is_catchup", false) || 
+            (intent.getStringExtra("name") != null && intent.getStringExtra("name").startsWith("[Catchup]"))
+        );
+
+        Log.d("XXR", "================ PLAYER INITIALIZATION ================");
+        Log.d("XXR", "Is Catchup: " + isCatchup);
+        Log.d("XXR", "Playing URL: " + videoUrl);
+        Log.d("XXR", "Name: " + (intent != null ? intent.getStringExtra("name") : "N/A"));
+        Log.d("XXR", "License Key/URL: " + licenseUrl);
+        Log.d("XXR", "License Type: " + (intent != null ? intent.getStringExtra("license_type") : "N/A"));
+        Log.d("XXR", "Manifest Type: " + currentManifestType);
+        Log.d("XXR", "User Agent: " + userAgent);
+        Log.d("XXR", "Cookie: " + cookie);
+        Log.d("XXR", "Origin: " + origin);
+        Log.d("XXR", "Referer: " + referer);
+        Log.d("XXR", "Catchup Start URL: " + (intent != null ? intent.getStringExtra("catchup_start_url") : "N/A"));
+        Log.d("XXR", "Plugin Port: " + (intent != null ? intent.getStringExtra("plugin_port") : port_no));
+        Log.d("XXR", "=======================================================");
+
         Log.d("DRM_PLAYER", "videoUrl=" + videoUrl + ", licenseUrl=" + licenseUrl);
 
 //        if (videoUrl != null) {
@@ -685,10 +847,14 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
                 .setDataSourceFactory(dataSourceFactory);
 
         if (licenseUrl != null && !licenseUrl.isEmpty()) {
+            String licenseType = getIntent() != null ? getIntent().getStringExtra("license_type") : null;
             boolean isWidevine = licenseUrl.toLowerCase().contains("widevine")
                 || licenseUrl.toLowerCase().contains("wv")
                 || licenseUrl.toLowerCase().contains("/key/")
-                || licenseUrl.toLowerCase().contains("/license/");
+                || licenseUrl.toLowerCase().contains("/license/")
+                || licenseUrl.toLowerCase().contains("_key")
+                || licenseUrl.toLowerCase().contains("allowip")
+                || (licenseType != null && licenseType.toLowerCase().contains("widevine"));
 
             if (licenseUrl.toLowerCase().contains("clearkey")) {
                 isWidevine = false;
@@ -780,6 +946,23 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
             player.addListener(new Player.Listener() {
 
                 @Override
+                public void onTracksChanged(@NonNull androidx.media3.common.Tracks tracks) {
+                    applySavedTrackPreferences();
+                }
+
+                @Override
+                public void onIsPlayingChanged(boolean isPlaying) {
+                    updatePipParams();
+                    PlaybackNotificationHelper.showPlayingNotification(
+                        ExoPlayerActivityDRM.this, getCurrentChannelName(), getCurrentChannelLogo(), isPlaying);
+                }
+
+                @Override
+                public void onVideoSizeChanged(@NonNull androidx.media3.common.VideoSize videoSize) {
+                    updatePipParams();
+                }
+
+                @Override
                 public void onAudioSessionIdChanged(int audioSessionId) {
                     if (loudnessEnhancer != null) {
                         try { loudnessEnhancer.release(); } catch (Exception ignored) {}
@@ -804,9 +987,30 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
                         return;
                     }
 
+                    boolean isCodecOrDecoderError = (error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED
+                        || error.errorCode == PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED
+                        || error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED
+                        || error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED
+                        || error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED
+                        || cause instanceof androidx.media3.exoplayer.mediacodec.MediaCodecDecoderException
+                        || cause instanceof android.media.MediaCodec.CodecException
+                        || (cause != null && cause.getMessage() != null && (cause.getMessage().contains("DEAD_OBJECT") || cause.getMessage().contains("c2.android") || cause.getMessage().contains("CodecException"))));
+
+                    if (isCodecOrDecoderError) {
+                        codecRetryCount++;
+                        if (codecRetryCount <= 3) {
+                            Log.w("DRM_PLAYER", "Codec/Decoder died natively (" + error.getMessage() + "). Re-initializing player (attempt " + codecRetryCount + ")...");
+                            if (playerView != null) {
+                                playerView.postDelayed(this::retryPlaybackLoop, 500);
+                            } else {
+                                retryPlaybackLoop();
+                            }
+                            return;
+                        }
+                    }
+
                     boolean isContainerError = (error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
                         || error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED
-                        || error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED
                         || cause instanceof ParserException
                         || (cause != null && cause.getMessage() != null && cause.getMessage().contains("org.xmlpull")));
 
@@ -829,7 +1033,59 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
                         }
                     }
 
-                    if (errorOverlay != null && !videoUrl.contains("/live/")) {
+                    boolean isCatchupStream = getIntent().getBooleanExtra("is_catchup", false)
+                        || (videoUrl != null && (videoUrl.contains("/catchup/") || videoUrl.contains("catchup")));
+
+                    if (isCatchupStream && videoUrl != null && !videoUrl.isEmpty()) {
+                        final String checkUrl = videoUrl;
+                        new Thread(() -> {
+                            String serverResponseText = null;
+                            try {
+                                java.net.URL url = new java.net.URL(checkUrl);
+                                java.net.HttpURLConnection conn = (java.net.HttpURLConnection) url.openConnection();
+                                conn.setConnectTimeout(5000);
+                                conn.setReadTimeout(5000);
+                                conn.setRequestMethod("GET");
+                                int responseCode = conn.getResponseCode();
+                                java.io.InputStream stream = (responseCode >= 400) ? conn.getErrorStream() : conn.getInputStream();
+                                if (stream != null) {
+                                    try (java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(stream))) {
+                                        StringBuilder sb = new StringBuilder();
+                                        String line;
+                                        while ((line = reader.readLine()) != null) {
+                                            sb.append(line);
+                                        }
+                                        serverResponseText = sb.toString();
+                                    }
+                                }
+                            } catch (Exception e) {
+                                Log.e("DRM_PLAYER", "Error checking catchup URL response", e);
+                            }
+
+                            final String finalServerMsg = serverResponseText;
+                            runOnUiThread(() -> {
+                                if (errorOverlay != null) {
+                                    StringBuilder sb = new StringBuilder();
+                                    sb.append("⚠️ CATCHUP ERROR\n");
+                                    sb.append("────────────────\n");
+
+                                    if (finalServerMsg != null && finalServerMsg.contains("unavailable")) {
+                                        sb.append("⚠️ Programme unavailable in catch-up guide\n\n");
+                                    } else if (finalServerMsg != null && !finalServerMsg.trim().isEmpty() && finalServerMsg.length() < 300) {
+                                        sb.append("Server Message: ").append(finalServerMsg.trim()).append("\n\n");
+                                    }
+
+                                    sb.append("CODE: ").append(error.errorCode).append("\n");
+                                    sb.append("TYPE: ").append(error.getErrorCodeName()).append("\n");
+                                    if (error.getMessage() != null) {
+                                        sb.append("Details: ").append(error.getMessage()).append("\n");
+                                    }
+                                    errorOverlay.setText(sb.toString());
+                                    errorOverlay.setVisibility(View.VISIBLE);
+                                }
+                            });
+                        }).start();
+                    } else if (errorOverlay != null && !videoUrl.contains("/live/")) {
                         StringBuilder sb = new StringBuilder();
                         sb.append("⚠️ ERROR DETAILS\n");
                         sb.append("────────────────\n");
@@ -857,12 +1113,18 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
                 @Override
                 public void onPlaybackStateChanged(int state) {
                     if (state == Player.STATE_READY) {
+                        codecRetryCount = 0;
                         if (currentVideoUrl != null) {
                             urlFormatCache.put(currentVideoUrl, currentFormatTrackIndex);
                         }
                         if (errorOverlay != null) {
                             errorOverlay.setVisibility(View.GONE);
                         }
+                        boolean isPlaying = player != null && player.isPlaying();
+                        PlaybackNotificationHelper.showPlayingNotification(
+                            ExoPlayerActivityDRM.this, getCurrentChannelName(), getCurrentChannelLogo(), isPlaying);
+                    } else if (state == Player.STATE_ENDED) {
+                        PlaybackNotificationHelper.cancelPlayingNotification(ExoPlayerActivityDRM.this);
                     }
                 }
             });
@@ -904,9 +1166,185 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
         finish();
     }
 
+    private boolean isPipSupported() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return false;
+        }
+        UiModeManager uiModeManager = (UiModeManager) getSystemService(Context.UI_MODE_SERVICE);
+        boolean isTv = uiModeManager != null && uiModeManager.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION;
+        return !isTv && getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE);
+    }
+
+    private boolean isPipEnabled() {
+        return isPipSupported() && prefs.getBoolean("enable_pip", true);
+    }
+
+    private void enterPip() {
+        if (!isPipEnabled()) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                updatePipParams();
+                PictureInPictureParams.Builder builder = new PictureInPictureParams.Builder();
+                if (player != null && player.getVideoSize() != null && player.getVideoSize().width > 0 && player.getVideoSize().height > 0) {
+                    int w = player.getVideoSize().width;
+                    int h = player.getVideoSize().height;
+                    float ratio = (float) w / h;
+                    if (ratio >= 0.4184f && ratio <= 2.39f) {
+                        builder.setAspectRatio(new Rational(w, h));
+                    }
+                }
+                enterPictureInPictureMode(builder.build());
+            } catch (Exception e) {
+                Log.e("DRM_PLAYER", "Error entering PiP", e);
+            }
+        }
+    }
+
+    private void updatePipParams() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        if (!isPipSupported()) return;
+
+        List<RemoteAction> actions = new ArrayList<>();
+
+        Intent prevIntent = new Intent(ACTION_PIP_PREV).setPackage(getPackageName());
+        PendingIntent prevPendingIntent = PendingIntent.getBroadcast(
+            this, 101, prevIntent, PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0)
+        );
+        RemoteAction prevAction = new RemoteAction(
+            Icon.createWithResource(this, R.drawable.tx_prev_exo),
+            "Previous",
+            "Previous Channel",
+            prevPendingIntent
+        );
+        actions.add(prevAction);
+
+        boolean isPlaying = player != null && player.isPlaying();
+        int playPauseIcon = isPlaying ? R.drawable.tx_pause_exo : R.drawable.tx_play_exo;
+        String playPauseTitle = isPlaying ? "Pause" : "Play";
+        Intent playPauseIntent = new Intent(ACTION_PIP_PLAY_PAUSE).setPackage(getPackageName());
+        PendingIntent playPausePendingIntent = PendingIntent.getBroadcast(
+            this, 102, playPauseIntent, PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0)
+        );
+        RemoteAction playPauseAction = new RemoteAction(
+            Icon.createWithResource(this, playPauseIcon),
+            playPauseTitle,
+            playPauseTitle,
+            playPausePendingIntent
+        );
+        actions.add(playPauseAction);
+
+        Intent nextIntent = new Intent(ACTION_PIP_NEXT).setPackage(getPackageName());
+        PendingIntent nextPendingIntent = PendingIntent.getBroadcast(
+            this, 103, nextIntent, PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0)
+        );
+        RemoteAction nextAction = new RemoteAction(
+            Icon.createWithResource(this, R.drawable.tx_next_exo),
+            "Next",
+            "Next Channel",
+            nextPendingIntent
+        );
+        actions.add(nextAction);
+
+        PictureInPictureParams.Builder builder = new PictureInPictureParams.Builder();
+        builder.setActions(actions);
+
+        if (player != null && player.getVideoSize() != null && player.getVideoSize().width > 0 && player.getVideoSize().height > 0) {
+            int w = player.getVideoSize().width;
+            int h = player.getVideoSize().height;
+            float ratio = (float) w / h;
+            if (ratio >= 0.4184f && ratio <= 2.39f) {
+                builder.setAspectRatio(new Rational(w, h));
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(isPipEnabled() && player != null && player.isPlaying() && !isFinishing() && !isDestroyed());
+        }
+
+        try {
+            setPictureInPictureParams(builder.build());
+        } catch (Exception e) {
+            Log.e("DRM_PLAYER", "Failed to set PiP params", e);
+        }
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (isPipEnabled() && player != null && (player.isPlaying() || player.getPlayWhenReady())) {
+            enterPip();
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        hideSystemUI();
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, Configuration newConfig) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
+        if (isInPictureInPictureMode) {
+            if (playerView != null) {
+                playerView.hideController();
+                playerView.setUseController(false);
+            }
+            if (errorOverlay != null) {
+                errorOverlay.setVisibility(View.GONE);
+            }
+            if (volumeOverlay != null) {
+                volumeOverlay.setVisibility(View.GONE);
+            }
+            if (channelNumOverlay != null) {
+                channelNumOverlay.setVisibility(View.GONE);
+            }
+            if (bannerManager != null) {
+                bannerManager.hide();
+            }
+            if (controllerBannerManager != null) {
+                controllerBannerManager.hide();
+            }
+        } else {
+            if (playerView != null) {
+                playerView.setUseController(true);
+            }
+            if (isFinishing() || isDestroyed()) {
+                killExoPlayer();
+            } else {
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                    if (!getLifecycle().getCurrentState().isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) && !isInPictureInPictureMode()) {
+                        killExoPlayer();
+                        finish();
+                    } else {
+                        hideSystemUI();
+                        updatePipParams();
+                    }
+                });
+            }
+        }
+    }
+
     @Override
     protected void onPause() {
         super.onPause();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode()) {
+            return;
+        }
+        if (zapHandler != null) {
+            zapHandler.removeCallbacksAndMessages(null);
+        }
+        if (numInputHandler != null) {
+            numInputHandler.removeCallbacksAndMessages(null);
+        }
+        if (volumeHandler != null) {
+            volumeHandler.removeCallbacksAndMessages(null);
+        }
+        if (currentCheckThread != null) {
+            try {
+                currentCheckThread.interrupt();
+            } catch (Exception ignored) {}
+        }
         if (player != null) {
             player.setPlayWhenReady(false);
         }
@@ -915,11 +1353,19 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
     @Override
     protected void onStop() {
         super.onStop();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode()) {
+            return;
+        }
         killExoPlayer();
     }
 
     @Override
     protected void onDestroy() {
+        if (pipReceiver != null) {
+            try {
+                unregisterReceiver(pipReceiver);
+            } catch (Exception ignored) {}
+        }
         killExoPlayer();
         super.onDestroy();
     }
@@ -930,21 +1376,70 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
             playerView.hideController();
             return;
         }
-
-//        if (!TxVerify.isPremium(this)) {
-//            SharedPreferences settings = getSharedPreferences("settings", MODE_PRIVATE);
-//            int backCount = settings.getInt("ad_back_count_player", 0) + 1;
-//            if (backCount >= 2) {
-//                StartAppAd.onBackPressed(this);
-//                settings.edit().putInt("ad_back_count_player", 0).apply();
-//            } else {
-//                settings.edit().putInt("ad_back_count_player", backCount).apply();
-//            }
-//        }
+        boolean fromMultiView = getIntent().getBooleanExtra("from_multiview", false);
+        if (!fromMultiView && isPipEnabled() && player != null && (player.isPlaying() || player.getPlayWhenReady()) && (Build.VERSION.SDK_INT < Build.VERSION_CODES.N || !isInPictureInPictureMode())) {
+            enterPip();
+            return;
+        }
         super.onBackPressed();
     }
 
+    private String getCurrentChannelName() {
+        Intent intent = getIntent();
+        String name = (intent != null) ? intent.getStringExtra("name") : null;
+        if (name != null && !name.trim().isEmpty()) {
+            return name;
+        }
+        if (PlaylistManager.currentList != null
+            && PlaylistManager.currentIndex >= 0
+            && PlaylistManager.currentIndex < PlaylistManager.currentList.size()) {
+            ChannelModel cur = PlaylistManager.currentList.get(PlaylistManager.currentIndex);
+            if (cur != null && cur.name != null && !cur.name.trim().isEmpty()) {
+                return cur.name;
+            }
+        }
+        return "Channel Stream";
+    }
+
+    private String getCurrentChannelLogo() {
+        Intent intent = getIntent();
+        String logo = (intent != null) ? intent.getStringExtra("logo_url") : null;
+        if (logo != null && !logo.trim().isEmpty()) {
+            return logo;
+        }
+        if (PlaylistManager.currentList != null
+            && PlaylistManager.currentIndex >= 0
+            && PlaylistManager.currentIndex < PlaylistManager.currentList.size()) {
+            ChannelModel cur = PlaylistManager.currentList.get(PlaylistManager.currentIndex);
+            if (cur != null && cur.logo != null && !cur.logo.trim().isEmpty()) {
+                return cur.logo;
+            }
+        }
+        return null;
+    }
+
     private void killExoPlayer() {
+        if (zapHandler != null) {
+            zapHandler.removeCallbacksAndMessages(null);
+        }
+        if (numInputHandler != null) {
+            numInputHandler.removeCallbacksAndMessages(null);
+        }
+        if (volumeHandler != null) {
+            volumeHandler.removeCallbacksAndMessages(null);
+        }
+        if (currentCheckThread != null) {
+            try {
+                currentCheckThread.interrupt();
+            } catch (Exception ignored) {}
+            currentCheckThread = null;
+        }
+        if (playerView != null) {
+            playerView.removeCallbacks(null);
+        }
+
+        PlaybackNotificationHelper.cancelPlayingNotification(this);
+
         if (loudnessEnhancer != null) {
             try {
                 loudnessEnhancer.setEnabled(false);
@@ -954,10 +1449,14 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
         }
 
         if (player != null) {
-            player.stop();
-            player.clearMediaItems();
-            player.setPlayWhenReady(false);
-            player.release();
+            try {
+                player.setPlayWhenReady(false);
+                player.stop();
+                player.clearMediaItems();
+                player.release();
+            } catch (Exception e) {
+                Log.e("DRM_PLAYER", "Error releasing player", e);
+            }
             player = null;
         }
     }
@@ -1177,6 +1676,10 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
             return;
         }
 
+        if (playerView != null) {
+            playerView.hideController();
+        }
+
         currentZapToken++;
 
         if (player != null) {
@@ -1195,7 +1698,17 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
         PlaylistManager.currentIndex = newIndex;
         ChannelModel nextChannel = PlaylistManager.currentList.get(newIndex);
 
+        if (getIntent() != null) {
+            getIntent().putExtra("name", nextChannel.name);
+            getIntent().putExtra("logo_url", nextChannel.logo);
+            getIntent().putExtra("is_catchup", false);
+        }
+
         bannerManager.show(nextChannel.name, nextChannel.logo, getFormattedFavNumber(PlaylistManager.currentIndex));
+        updateControllerBanner();
+        boolean isPlaying = player != null && player.isPlaying();
+        PlaybackNotificationHelper.showPlayingNotification(this, nextChannel.name, nextChannel.logo, isPlaying);
+
         port_no = nextChannel.originPort != null ? nextChannel.originPort : (nextChannel.url.contains("5007") ? "5007" : "0");
 
         if (errorOverlay != null) {
@@ -1204,6 +1717,34 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
 
         zapRunnable = () -> processAndPlayChannel(nextChannel);
         zapHandler.postDelayed(zapRunnable, ZAP_DELAY_MS);
+    }
+
+    private void updateControllerBanner() {
+        if (!controllerVisible || controllerBannerManager == null) return;
+
+        ChannelModel cur = (PlaylistManager.currentList != null
+            && PlaylistManager.currentIndex >= 0
+            && PlaylistManager.currentIndex < PlaylistManager.currentList.size())
+            ? PlaylistManager.currentList.get(PlaylistManager.currentIndex)
+            : null;
+
+        Intent intent = getIntent();
+        String currentIntentName = (intent != null) ? intent.getStringExtra("name") : null;
+        String currentIntentLogo = (intent != null) ? intent.getStringExtra("logo_url") : null;
+        boolean isCatchupStream = (intent != null) && (intent.getBooleanExtra("is_catchup", false)
+            || (currentIntentName != null && currentIntentName.startsWith("[Catchup]")));
+
+        String name = (isCatchupStream && currentIntentName != null && !currentIntentName.isEmpty())
+            ? currentIntentName
+            : (cur != null ? cur.name : currentIntentName);
+
+        String logo = (isCatchupStream && currentIntentLogo != null && !currentIntentLogo.isEmpty())
+            ? currentIntentLogo
+            : (cur != null ? cur.logo : currentIntentLogo);
+
+        if (name != null) {
+            controllerBannerManager.show(name, logo, getFormattedFavNumber(PlaylistManager.currentIndex));
+        }
     }
 
     private int getDigitFromKeyCode(int keyCode) {
@@ -1247,6 +1788,10 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
     }
 
     private void tuneToBufferedFavorite() {
+        if (playerView != null) {
+            playerView.hideController();
+        }
+
         String typed = numInputBuffer.toString();
         numInputBuffer.setLength(0);
         if (channelNumOverlay != null) channelNumOverlay.setVisibility(View.GONE);
@@ -1263,7 +1808,18 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
 
             PlaylistManager.currentIndex = index;
             ChannelModel targetChannel = PlaylistManager.currentList.get(index);
+
+            if (getIntent() != null) {
+                getIntent().putExtra("name", targetChannel.name);
+                getIntent().putExtra("logo_url", targetChannel.logo);
+                getIntent().putExtra("is_catchup", false);
+            }
+
             bannerManager.show(targetChannel.name, targetChannel.logo, getFormattedFavNumber(PlaylistManager.currentIndex));
+            updateControllerBanner();
+            boolean isPlaying = player != null && player.isPlaying();
+            PlaybackNotificationHelper.showPlayingNotification(this, targetChannel.name, targetChannel.logo, isPlaying);
+
             port_no = targetChannel.originPort != null ? targetChannel.originPort
                 : (targetChannel.url.contains("5007") ? "5007" : "0");
             if (errorOverlay != null) errorOverlay.setVisibility(View.GONE);
@@ -1316,6 +1872,8 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
 
 
         this.currentManifestType = nextChannel.manifestType;
+        boolean isPlaying = player != null && player.isPlaying();
+        PlaybackNotificationHelper.showPlayingNotification(this, nextChannel.name, nextChannel.logo, isPlaying);
         initializePlayer(vUrl, nextChannel.licenseKey, userAgent, origin, referer, cookie);
     }
 
@@ -1325,31 +1883,87 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
         setIntent(intent);
 
         Uri data = intent.getData();
-        if (data != null && "hanaplayer".equals(data.getScheme())) {
-            String url = data.getQueryParameter("url");
-            String name = data.getQueryParameter("name");
-            String license = data.getQueryParameter("license");
-            String ua = data.getQueryParameter("user_agent");
-            String intentCookie = data.getQueryParameter("cookie");
-            String playlistType = data.getQueryParameter("playlist_type");
-            isFavoritesMode = "favorites".equals(playlistType);
+        boolean isFromHome = data != null && "hanaplayer".equals(data.getScheme());
 
-            if (url != null) {
-                port_no = url.contains("5007") ? "5007" : "0";
+        String videoUrl = null;
+        String videoName = null;
+        String licenseUrl = null;
+        String intentUserAgent = null;
+        String intentCookie = null;
+        String playlistType = null;
 
+        if (isFromHome) {
+            videoUrl = data.getQueryParameter("url");
+            videoName = data.getQueryParameter("name");
+            licenseUrl = data.getQueryParameter("license");
+            intentUserAgent = data.getQueryParameter("user_agent");
+            intentCookie = data.getQueryParameter("cookie");
+            currentManifestType = data.getQueryParameter("manifest_type");
+            playlistType = data.getQueryParameter("playlist_type");
+            getIntent().putExtra("show_banner", true);
+
+            if (videoUrl != null) {
+                port_no = videoUrl.contains("5007") ? "5007" : "0";
+            }
+        } else {
+            videoUrl = intent.getStringExtra("url");
+            videoName = intent.getStringExtra("name");
+            licenseUrl = intent.getStringExtra("license_key");
+            intentUserAgent = intent.getStringExtra("user_agent");
+            intentCookie = intent.getStringExtra("cookie");
+            currentManifestType = intent.getStringExtra("manifest_type");
+            playlistType = intent.getBooleanExtra("is_favorites", false) ? "favorites" : null;
+
+            String pluginPort = intent.getStringExtra("plugin_port");
+            if (pluginPort != null) {
+                port_no = pluginPort;
+            } else if (videoUrl != null) {
+                port_no = videoUrl.contains("5007") ? "5007" : "0";
+            }
+        }
+
+        isFavoritesMode = "favorites".equals(playlistType);
+
+        if (videoUrl != null) {
+            if (playerView != null) {
+                playerView.hideController();
+            }
+
+            if (player != null) {
+                player.stop();
+                player.clearMediaItems();
+            }
+
+            if (isFromHome) {
                 if ("favorites".equals(playlistType)) {
                     setupFavoritesPlaylist();
                 } else if ("recents".equals(playlistType)) {
                     setupRecentsPlaylist();
                 } else {
-                    setupNormalPlaylist(url, name);
+                    setupNormalPlaylist(videoUrl, videoName);
                 }
-
-                syncPlaylistIndex(url, name);
-
-                bannerManager.show(name, intent.getStringExtra("logo_url"), getFormattedFavNumber(PlaylistManager.currentIndex));
-                processIncomingUrl(url, license, ua, intentCookie, true);
+            } else {
+                if (isFavoritesMode) {
+                    setupFavoritesPlaylist();
+                } else {
+                    setupNormalPlaylist(videoUrl, videoName);
+                }
             }
+
+            syncPlaylistIndex(videoUrl, videoName);
+
+            boolean shouldShow = intent.getBooleanExtra("show_banner", true);
+            String name = (videoName != null) ? videoName : intent.getStringExtra("name");
+            String logo_url = intent.getStringExtra("logo_url");
+
+            if (shouldShow && name != null && bannerManager != null) {
+                bannerManager.show(name, logo_url, getFormattedFavNumber(PlaylistManager.currentIndex));
+            }
+            if (controllerVisible) {
+                updateControllerBanner();
+            }
+
+            processIncomingUrl(videoUrl, licenseUrl, intentUserAgent, intentCookie, isFromHome);
         }
     }
 
@@ -1388,7 +2002,16 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
     private void showSettingsMenu() {
         if (player == null) return;
 
-        String[] options = {"⚙️ Video Quality", "🎵 Audio Track", "📺 Screen Scale"};
+        List<String> optionsList = new ArrayList<>();
+        optionsList.add("⚙️ Video Quality");
+        optionsList.add("🎵 Audio Track");
+        optionsList.add("📺 Screen Scale");
+        if (isPipSupported()) {
+            boolean pipOn = prefs.getBoolean("enable_pip", true);
+            optionsList.add("🖼️ Picture-in-Picture: " + (pipOn ? "ON" : "OFF"));
+        }
+
+        String[] options = optionsList.toArray(new String[0]);
 
         new AlertDialog.Builder(this, R.style.GoldenFocusDialogTheme)
             .setTitle("Player Settings")
@@ -1403,6 +2026,12 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
                     case 2:
                         showScreenScaleMenu();
                         break;
+                    case 3:
+                        boolean currentState = prefs.getBoolean("enable_pip", true);
+                        prefs.edit().putBoolean("enable_pip", !currentState).apply();
+                        Toast.makeText(this, "Picture-in-Picture: " + (!currentState ? "ON" : "OFF"), Toast.LENGTH_SHORT).show();
+                        updatePipParams();
+                        break;
                 }
             })
             .show();
@@ -1411,43 +2040,135 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
     private void showTrackSelector(int trackType, String title) {
         if (player == null) return;
 
+        Tracks currentTracks = player.getCurrentTracks();
+        if (currentTracks == null) return;
 
-        TrackSelectionDialogBuilder builder = new TrackSelectionDialogBuilder(
-            this, title, player, trackType
-        );
+        List<String> trackNames = new ArrayList<>();
+        List<TrackSelectionOverride> overrides = new ArrayList<>();
 
-        builder.setAllowAdaptiveSelections(false);
-        builder.setShowDisableOption(true);
-        builder.setTheme(R.style.GoldenFocusDialogTheme);
+        trackNames.add("Auto / Default");
+        overrides.add(null);
 
-        Dialog dialog = builder.build();
+        DefaultTrackNameProvider nameProvider = new DefaultTrackNameProvider(getResources());
+        int checkedItem = 0;
 
-        if (trackType == C.TRACK_TYPE_AUDIO) {
-            dialog.setOnDismissListener(d -> {
-                if (playerView != null) {
-                    playerView.postDelayed(() -> {
-                        if (player != null) {
+        TrackSelectionParameters currentParams = player.getTrackSelectionParameters();
+        Map<TrackGroup, TrackSelectionOverride> currentOverrides = currentParams.overrides;
 
-                            for (Tracks.Group group : player.getCurrentTracks().getGroups()) {
-                                if (group.getType() == C.TRACK_TYPE_AUDIO && group.isSelected()) {
-                                    for (int i = 0; i < group.length; i++) {
-                                        if (group.isTrackSelected(i)) {
-                                            Format format = group.getTrackFormat(i);
-                                            if (format.language != null) {
-                                                prefs.edit().putString("pref_audio_lang", format.language).apply();
-                                            }
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
+        int trackCounter = 1;
+        for (Tracks.Group group : currentTracks.getGroups()) {
+            if (group.getType() == trackType) {
+                TrackGroup trackGroup = group.getMediaTrackGroup();
+                for (int trackIndex = 0; trackIndex < trackGroup.length; trackIndex++) {
+                    Format format = trackGroup.getFormat(trackIndex);
+                    String name = nameProvider.getTrackName(format);
+                    if (name == null || name.trim().isEmpty()) {
+                        if (format.label != null && !format.label.trim().isEmpty()) {
+                            name = format.label.trim();
+                        } else if (format.language != null && !format.language.trim().isEmpty()) {
+                            name = format.language.trim();
+                        } else {
+                            name = (trackType == C.TRACK_TYPE_AUDIO ? "Audio Track " : "Track ") + trackCounter;
                         }
-                    }, 300);
+                    }
+                    if (format.channelCount > 0 && trackType == C.TRACK_TYPE_AUDIO && !name.contains("ch") && !name.contains("Channel")) {
+                        if (format.channelCount == 1) name += " (Mono)";
+                        else if (format.channelCount == 2) name += " (Stereo)";
+                        else if (format.channelCount == 6) name += " (5.1 Surround)";
+                        else name += " (" + format.channelCount + " ch)";
+                    }
+
+                    trackNames.add(name);
+                    TrackSelectionOverride override = new TrackSelectionOverride(trackGroup, trackIndex);
+                    overrides.add(override);
+
+                    if (group.isTrackSelected(trackIndex) && !currentOverrides.isEmpty() && currentOverrides.containsKey(trackGroup)) {
+                        checkedItem = trackNames.size() - 1;
+                    }
+                    trackCounter++;
                 }
-            });
+            }
         }
 
-        dialog.show();
+        final TrackSelectionParameters initialParams = player.getTrackSelectionParameters();
+        final String initialLang = prefs.getString("pref_audio_lang", null);
+        final String initialLabel = prefs.getString("pref_audio_label", null);
+        final int initialIndex = prefs.getInt("pref_audio_index", -1);
+
+        String[] options = trackNames.toArray(new String[0]);
+
+        new AlertDialog.Builder(this, R.style.GoldenFocusDialogTheme)
+            .setTitle(title)
+            .setSingleChoiceItems(options, checkedItem, (dialog, which) -> {
+                if (player == null) return;
+
+                TrackSelectionParameters.Builder paramsBuilder = player.getTrackSelectionParameters().buildUpon();
+                paramsBuilder.clearOverridesOfType(trackType);
+
+                TrackSelectionOverride selectedOverride = (which > 0 && which < overrides.size()) ? overrides.get(which) : null;
+                if (selectedOverride != null) {
+                    paramsBuilder.addOverride(selectedOverride);
+                }
+
+                player.setTrackSelectionParameters(paramsBuilder.build());
+
+                if (trackType == C.TRACK_TYPE_AUDIO) {
+                    saveAudioTrackPreference(selectedOverride);
+                }
+            })
+            .setPositiveButton("OK", (dialog, which) -> dialog.dismiss())
+            .setNegativeButton("CANCEL", (dialog, which) -> {
+                if (player != null) {
+                    player.setTrackSelectionParameters(initialParams);
+                    if (trackType == C.TRACK_TYPE_AUDIO) {
+                        SharedPreferences.Editor ed = prefs.edit();
+                        if (initialLang != null) ed.putString("pref_audio_lang", initialLang); else ed.remove("pref_audio_lang");
+                        if (initialLabel != null) ed.putString("pref_audio_label", initialLabel); else ed.remove("pref_audio_label");
+                        if (initialIndex >= 0) ed.putInt("pref_audio_index", initialIndex); else ed.remove("pref_audio_index");
+                        ed.apply();
+                    }
+                }
+                dialog.dismiss();
+            })
+            .show();
+    }
+
+    private void saveAudioTrackPreference(TrackSelectionOverride override) {
+        if (player == null) return;
+        SharedPreferences.Editor editor = prefs.edit();
+        if (override == null) {
+            editor.remove("pref_audio_lang");
+            editor.remove("pref_audio_label");
+            editor.remove("pref_audio_index");
+            editor.apply();
+            return;
+        }
+
+        Tracks currentTracks = player.getCurrentTracks();
+        if (currentTracks != null) {
+            for (Tracks.Group group : currentTracks.getGroups()) {
+                if (group.getType() == C.TRACK_TYPE_AUDIO && group.getMediaTrackGroup().equals(override.mediaTrackGroup)) {
+                    for (int i = 0; i < group.length; i++) {
+                        if (override.trackIndices.contains(i)) {
+                            Format format = group.getTrackFormat(i);
+                            if (format.language != null && !format.language.trim().isEmpty()) {
+                                editor.putString("pref_audio_lang", format.language.trim());
+                            } else {
+                                editor.remove("pref_audio_lang");
+                            }
+                            if (format.label != null && !format.label.trim().isEmpty()) {
+                                editor.putString("pref_audio_label", format.label.trim());
+                            } else {
+                                editor.remove("pref_audio_label");
+                            }
+                            editor.putInt("pref_audio_index", i);
+                            editor.apply();
+                            return;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private void showCustomVideoTrackSelector() {
@@ -1505,25 +2226,69 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
     }
 
     private void applySavedTrackPreferences() {
-        if (player != null) {
-            String savedAudioLang = prefs.getString("pref_audio_lang", null);
-            if (savedAudioLang != null) {
-                player.setTrackSelectionParameters(
-                    player.getTrackSelectionParameters()
-                        .buildUpon()
-                        .setPreferredAudioLanguage(savedAudioLang)
-                        .build()
-                );
+        if (player == null || isApplyingSavedPreferences) return;
+
+        TrackSelectionParameters currentParams = player.getTrackSelectionParameters();
+        for (TrackSelectionOverride override : currentParams.overrides.values()) {
+            if (override.getType() == C.TRACK_TYPE_AUDIO) {
+                return;
             }
-        } else if (trackSelector != null) {
-            String savedAudioLang = prefs.getString("pref_audio_lang", null);
-            if (savedAudioLang != null) {
-                trackSelector.setParameters(
-                    trackSelector.getParameters()
-                        .buildUpon()
-                        .setPreferredAudioLanguage(savedAudioLang)
-                        .build()
-                );
+        }
+
+        String savedAudioLang = prefs.getString("pref_audio_lang", null);
+        String savedAudioLabel = prefs.getString("pref_audio_label", null);
+        int savedAudioIndex = prefs.getInt("pref_audio_index", -1);
+
+        if (savedAudioLang != null) savedAudioLang = savedAudioLang.trim();
+        if (savedAudioLabel != null) savedAudioLabel = savedAudioLabel.trim();
+
+        if ((savedAudioLang == null || savedAudioLang.isEmpty())
+                && (savedAudioLabel == null || savedAudioLabel.isEmpty())
+                && savedAudioIndex < 0) {
+            return;
+        }
+
+        Tracks currentTracks = player.getCurrentTracks();
+        TrackSelectionOverride matchOverride = null;
+
+        if (currentTracks != null) {
+            for (Tracks.Group group : currentTracks.getGroups()) {
+                if (group.getType() == C.TRACK_TYPE_AUDIO) {
+                    TrackGroup trackGroup = group.getMediaTrackGroup();
+                    for (int trackIndex = 0; trackIndex < trackGroup.length; trackIndex++) {
+                        Format format = trackGroup.getFormat(trackIndex);
+
+                        String trackLang = format.language != null ? format.language.trim() : "";
+                        String trackLabel = format.label != null ? format.label.trim() : "";
+
+                        boolean matchLang = savedAudioLang != null && !savedAudioLang.isEmpty()
+                            && trackLang.equalsIgnoreCase(savedAudioLang);
+
+                        boolean matchLabel = savedAudioLabel != null && !savedAudioLabel.isEmpty()
+                            && trackLabel.equalsIgnoreCase(savedAudioLabel);
+
+                        boolean matchIndex = savedAudioIndex >= 0 && trackIndex == savedAudioIndex;
+
+                        if (matchLang || matchLabel || (savedAudioLang == null && savedAudioLabel == null && matchIndex)) {
+                            matchOverride = new TrackSelectionOverride(trackGroup, trackIndex);
+                            break;
+                        }
+                    }
+                }
+                if (matchOverride != null) break;
+            }
+        }
+
+        if (matchOverride != null) {
+            isApplyingSavedPreferences = true;
+            try {
+                TrackSelectionParameters newParams = currentParams.buildUpon()
+                    .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                    .addOverride(matchOverride)
+                    .build();
+                player.setTrackSelectionParameters(newParams);
+            } finally {
+                isApplyingSavedPreferences = false;
             }
         }
     }

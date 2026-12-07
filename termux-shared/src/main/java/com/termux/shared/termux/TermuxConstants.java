@@ -962,6 +962,9 @@ public final class TermuxConstants {
 
             /** Intent action to make termux request storage permissions */
             public static final String ACTION_REQUEST_PERMISSIONS = TermuxConstants.TERMUX_PACKAGE_NAME + ".app.request_storage_permissions"; // Default: "com.termux.app.request_storage_permissions"
+
+            /** Intent action to signal that plugin servers are running and ready for IPTV redirection */
+            public static final String ACTION_PLUGINS_READY = "com.termux.sky.ACTION_PLUGINS_READY";
         }
 
 

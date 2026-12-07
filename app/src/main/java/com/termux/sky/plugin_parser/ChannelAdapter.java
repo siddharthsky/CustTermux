@@ -1,5 +1,6 @@
 package com.termux.sky.plugin_parser;
 
+import android.content.Context;
 import android.graphics.drawable.Drawable;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -71,10 +72,15 @@ public class ChannelAdapter extends RecyclerView.Adapter<ChannelAdapter.ViewHold
         if (!channel.type.isEmpty()) info += " • " + channel.type;
         holder.txtGroup.setText(info);
 
-        Glide.with(holder.itemView.getContext())
-            .load(channel.logo)
-            .placeholder(R.drawable.tv_plugin_add_btn_sak)
-            .into(holder.imgLogo);
+        Context context = holder.itemView.getContext();
+        if (com.termux.sky.TxUtils.isValidContextForGlide(context)) {
+            try {
+                Glide.with(context)
+                    .load(channel.logo)
+                    .placeholder(R.drawable.tv_plugin_add_btn_sak)
+                    .into(holder.imgLogo);
+            } catch (Exception ignored) {}
+        }
 
         holder.itemView.setFocusable(true);
 

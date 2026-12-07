@@ -34,6 +34,8 @@ import com.termux.sky.filehandlers.FileManagerActivity;
 import com.termux.sky.hanaplayer.HanaPlayerActivity;
 import com.termux.sky.play_master.ExoPlayerActivityDRM;
 import com.termux.sky.play_master.GenericWebActivity;
+import com.termux.sky.plugins_utils.Plugin;
+import com.termux.sky.plugins_utils.PluginStorage;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -81,6 +83,28 @@ public class PlugDRM extends AppCompatActivity {
         playlistData = getIntent().getStringExtra("playlist_url");
         int portInt = getIntent().getIntExtra("port", 0);
         port = String.valueOf(portInt);
+
+        android.widget.TextView versionBadge = findViewById(R.id.pluginVersionBadge);
+        if (versionBadge != null && portInt > 0) {
+            List<Plugin> plugins = PluginStorage.load(this);
+            String foundVer = null;
+            for (Plugin p : plugins) {
+                if (p != null && p.port == portInt) {
+                    foundVer = p.version;
+                    break;
+                }
+            }
+            if (foundVer != null && !foundVer.trim().isEmpty()) {
+                String verStr = foundVer.trim();
+                if (!verStr.toLowerCase().startsWith("v")) {
+                    verStr = "v" + verStr;
+                }
+                versionBadge.setText(verStr);
+                versionBadge.setVisibility(View.VISIBLE);
+            } else {
+                versionBadge.setVisibility(View.GONE);
+            }
+        }
 
         loadData(false, false);
 

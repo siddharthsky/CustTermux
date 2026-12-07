@@ -20,14 +20,37 @@
             android:layout_marginEnd="12dp"
             android:orientation="vertical">
 
-            <TextView
-                android:id="@+id/pluginName"
+            <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Plugin Name"
-                android:textColor="#fff"
-                android:textSize="16sp"
-                android:textStyle="bold" />
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+                <TextView
+                    android:id="@+id/pluginName"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Plugin Name"
+                    android:textColor="#fff"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/experimentalBadge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:text="EXP"
+                    android:textColor="#FFFFFF"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    android:background="@drawable/tv_plugin_card_bg_tr"
+                    android:backgroundTint="#9C27B0"
+                    android:paddingHorizontal="6dp"
+                    android:paddingVertical="1dp"
+                    android:visibility="gone"
+                    tools:visibility="visible" />
+            </LinearLayout>
 
             <TextView
                 android:id="@+id/pluginStatus"
@@ -145,6 +168,23 @@
             android:layout_alignParentTop="true"
             android:gravity="center_vertical"
             android:orientation="horizontal">
+
+            <ImageButton
+                android:id="@+id/updateAvailableBtn"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:layout_marginEnd="8dp"
+                android:background="@drawable/tv_plugin_add_btn"
+                android:backgroundTint="#FF9800"
+                android:contentDescription="Update Available"
+                android:focusable="true"
+                android:padding="6dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/tx_reload"
+                app:tint="#FFFFFF"
+                android:tooltipText="Update Available"
+                android:visibility="gone"
+                tools:visibility="visible" />
 
             <ImageButton
                 android:id="@+id/settingsBtn"

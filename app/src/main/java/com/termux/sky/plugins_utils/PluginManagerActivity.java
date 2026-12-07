@@ -48,6 +48,7 @@ import com.termux.sky.play_master.GenericWebActivity;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
@@ -186,6 +187,28 @@ public class PluginManagerActivity extends AppCompatActivity {
 
     }
 
+    @Override
+    protected void onResume() {
+        super.onResume();
+        checkRestartRequired();
+        refreshPluginList();
+        PluginUpdateChecker.checkUpdatesAsync(this, (hasUpdates, ports) -> {
+            if (adapter != null) {
+                adapter.notifyDataSetChanged();
+            }
+        });
+    }
+
+    private void refreshPluginList() {
+        List<Plugin> freshList = PluginStorage.load(this);
+        if (list != null && adapter != null) {
+            list.clear();
+            list.addAll(freshList);
+            adapter.notifyDataSetChanged();
+            updateEmptyStateVisibility();
+        }
+    }
+
     private void updateEmptyStateVisibility() {
         if (list == null || list.isEmpty()) {
             listView.setVisibility(View.GONE);
@@ -198,12 +221,6 @@ public class PluginManagerActivity extends AppCompatActivity {
                 emptyStateContainer.setVisibility(View.GONE);
             }
         }
-    }
-
-    @Override
-    protected void onResume() {
-        super.onResume();
-        checkRestartRequired();
     }
 
     private void checkRestartRequired() {
@@ -585,6 +602,9 @@ public class PluginManagerActivity extends AppCompatActivity {
 
                 runOnUiThread(() -> {
                     if (p != null) {
+                        if (debug != null) {
+                            p.experimental = debug;
+                        }
 
                         for (Plugin existing : list) {
                             if (existing.port == Integer.parseInt(port)) {
@@ -691,59 +711,79 @@ public class PluginManagerActivity extends AppCompatActivity {
     }
 
     private void updatePlugin(Plugin plugin, int position) {
+        showProgress("Checking for plugin updates...");
 
-        new AlertDialog.Builder(this, R.style.GoldenFocusDialogTheme)
-            .setTitle("Update Plugin?")
-            .setMessage(plugin.title + " on port " + plugin.port)
-            .setPositiveButton("Update", (d, w) -> {
+        new Thread(() -> {
+            Plugin latestPlugin = PluginUpdateChecker.fetchRemotePlugin(plugin.port, plugin.experimental);
+            final Plugin fetchedLatest = latestPlugin;
 
-                String TERMUX_PACKAGE = "com.termux";
-                String TERMUX_SERVICE = "com.termux.app.RunCommandService";
-                String ACTION_RUN_COMMAND = "com.termux.RUN_COMMAND";
+            runOnUiThread(() -> {
+                hideProgress();
 
-                String folderName = String.valueOf(plugin.port);
-                File baseDirInit = new File(getFilesDir(), "home");
-                File baseDir = new File(baseDirInit, "plugins");
-                File pluginDir = new File(baseDir, folderName);
+                String currentVer = (plugin.version != null && !plugin.version.trim().isEmpty()) ? plugin.version.trim() : "N/A";
+                String latestVer = (fetchedLatest != null && fetchedLatest.version != null && !fetchedLatest.version.trim().isEmpty())
+                        ? fetchedLatest.version.trim() : currentVer;
 
-                String HOME_PATH = pluginDir.getAbsolutePath();
+                StringBuilder msg = new StringBuilder();
+                msg.append(plugin.title).append(" (Port: ").append(plugin.port).append(")\n\n");
+                msg.append("Installed Version: ").append(currentVer).append("\n");
+                msg.append("Latest Version: ").append(latestVer);
 
-                File scriptFile = new File(pluginDir, ".post_install_script.sh");
-                String SCRIPT_PATH = scriptFile.getAbsolutePath();
-                String port_no = String.valueOf(plugin.port);
-
-                // Required for stopping auto-redirect
-                File homeDir = new File(getFilesDir(), "home");
-                File launchFile = new File(homeDir, ".launch");
-
-                if (launchFile.exists()) {
-                    if (launchFile.delete()) {
-                        Log.d("FILE", ".launch deleted successfully");
-                    } else {
-                        Log.d("FILE", "Failed to delete .launch");
-                    }
+                if (!currentVer.equals("N/A") && currentVer.equalsIgnoreCase(latestVer)) {
+                    msg.append("\n\nYou already have the latest version installed.");
                 }
 
-                setupManager.restart_request();
+                msg.append("\n\n⚠️ Warning: Updating will replace plugin files. User data (such as login sessions and favorites) might be reset or lost during the update process.");
 
-                Intent intent = new Intent();
-                intent.setClassName(TERMUX_PACKAGE, TERMUX_SERVICE);
-                intent.setAction(ACTION_RUN_COMMAND);
+                new AlertDialog.Builder(PluginManagerActivity.this, R.style.GoldenFocusDialogTheme)
+                    .setTitle("Update Plugin?")
+                    .setMessage(msg.toString())
+                    .setPositiveButton("Update", (d, w) -> {
+                        PluginUpdateChecker.markUpdated(plugin.port);
+                        if (fetchedLatest != null) {
+                            if (fetchedLatest.title != null) plugin.title = fetchedLatest.title;
+                            if (fetchedLatest.version != null) plugin.version = fetchedLatest.version;
+                            if (fetchedLatest.repo != null) plugin.repo = fetchedLatest.repo;
+                            if (fetchedLatest.repo_branch != null) plugin.repo_branch = fetchedLatest.repo_branch;
+                            if (fetchedLatest.bin_download != null) plugin.bin_download = fetchedLatest.bin_download;
+                            if (fetchedLatest.playlist != null) plugin.playlist = fetchedLatest.playlist;
+                            if (fetchedLatest.playlist_h != null) plugin.playlist_h = fetchedLatest.playlist_h;
+                            if (fetchedLatest.server_check_url != null) plugin.server_check_url = fetchedLatest.server_check_url;
+                            if (fetchedLatest.login_url != null) plugin.login_url = fetchedLatest.login_url;
+                            if (fetchedLatest.watch_url != null) plugin.watch_url = fetchedLatest.watch_url;
+                            if (fetchedLatest.support_url != null) plugin.support_url = fetchedLatest.support_url;
+                            if (fetchedLatest.pkg != null) plugin.pkg = fetchedLatest.pkg;
+                            if (fetchedLatest.post_install_script != null) plugin.post_install_script = fetchedLatest.post_install_script;
+                            if (fetchedLatest.uninstall_script != null) plugin.uninstall_script = fetchedLatest.uninstall_script;
+                            if (fetchedLatest.updatable != null) plugin.updatable = fetchedLatest.updatable;
+                            if (fetchedLatest.start != null) plugin.start = fetchedLatest.start;
+                            if (fetchedLatest.tool != null) plugin.tool = fetchedLatest.tool;
+                            if (fetchedLatest.app_start_url != null) plugin.app_start_url = fetchedLatest.app_start_url;
+                            if (fetchedLatest.experimental != null) plugin.experimental = fetchedLatest.experimental;
 
-                intent.putExtra("com.termux.RUN_COMMAND_PATH", SCRIPT_PATH);
-                intent.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", new String[]{"--port", port_no, "--update"});
-                intent.putExtra("com.termux.RUN_COMMAND_WORKDIR", HOME_PATH);
-                intent.putExtra("com.termux.RUN_COMMAND_BACKGROUND", false);
-                intent.putExtra("com.termux.RUN_COMMAND_SESSION_ACTION", "0");
+                            PluginStorage.save(PluginManagerActivity.this, list);
+                            adapter.notifyItemChanged(position);
+                        }
 
-                this.startService(intent);
+                        performPluginUpdateExecution(plugin);
+                    })
+                    .setNegativeButton("Cancel", null)
+                    .show();
+            });
+        }).start();
+    }
 
-                Log.d("SkyLog","skyUpdate Runner");
-
-            })
-            .setNegativeButton("Cancel", null)
-            .show();
-
+    private void performPluginUpdateExecution(Plugin plugin) {
+        if (plugin == null) return;
+        setupManager.initPlugin(
+            plugin.port,
+            plugin.repo,
+            plugin.repo_branch,
+            plugin.start,
+            plugin.bin_download,
+            plugin.post_install_script,
+            plugin.pkg
+        );
     }
 
     private void watchPlugin(Plugin plugin, int position) {

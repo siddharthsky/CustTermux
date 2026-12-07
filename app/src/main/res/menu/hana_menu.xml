@@ -10,6 +10,13 @@
         app:showAsAction="never" />
 
     <item
+        android:id="@+id/menu_pip_toggle"
+        android:title="Picture-in-Picture (PiP)"
+        android:icon="@drawable/tx_m_minimize"
+        android:checkable="true"
+        app:showAsAction="never" />
+
+    <item
         android:title="Sort By"
         android:icon="@drawable/tx_more"> <menu>
         <item android:id="@+id/menu_sort_default" android:title="Default (Original)" />

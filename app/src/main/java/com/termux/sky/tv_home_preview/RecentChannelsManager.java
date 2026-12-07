@@ -1,5 +1,6 @@
 package com.termux.sky.tv_home_preview;
 
+import android.annotation.SuppressLint;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.database.Cursor;
@@ -7,32 +8,40 @@ import android.net.Uri;
 import android.provider.BaseColumns;
 import android.util.Log;
 
+import androidx.annotation.NonNull;
+import androidx.tvprovider.media.tv.PreviewProgram;
 import androidx.tvprovider.media.tv.TvContractCompat;
+
 import com.termux.sky.plugin_parser.ChannelModel;
 
 import java.util.ArrayList;
 import java.util.List;
 
+@SuppressLint("RestrictedApi")
 public class RecentChannelsManager {
 
+    private static final String TAG = "TV_HOME";
     private static final int MAX_RECENT_CHANNELS = 10;
     private static final String PREF_NAME = "tv_home_prefs_v3";
     private static final String KEY_CHANNEL_ID = "recent_channel_id";
 
     public static void addChannelToHome(final Context context, final ChannelModel channel) {
-        new Thread(() -> {
+        if (context == null || channel == null || channel.url == null) return;
+        final Context appContext = context.getApplicationContext();
+
+        TvHomeScreenHelper.getExecutor().execute(() -> {
             try {
-                long channelId = getOrCreateChannel(context);
+                long channelId = getOrCreateChannel(appContext);
                 if (channelId == -1) return;
 
-                ContentResolver resolver = context.getContentResolver();
+                ContentResolver resolver = appContext.getContentResolver();
 
+                // Remove existing entry for the same channel name if present
                 Uri channelUri = TvContractCompat.buildPreviewProgramsUriForChannel(channelId);
                 String[] projection = {BaseColumns._ID, TvContractCompat.PreviewPrograms.COLUMN_TITLE};
 
-                Cursor cursor = resolver.query(channelUri, projection, null, null, null);
-                if (cursor != null) {
-                    try {
+                try (Cursor cursor = resolver.query(channelUri, projection, null, null, null)) {
+                    if (cursor != null) {
                         while (cursor.moveToNext()) {
                             String existingTitle = cursor.getString(cursor.getColumnIndexOrThrow(TvContractCompat.PreviewPrograms.COLUMN_TITLE));
                             if (channel.name != null && channel.name.equals(existingTitle)) {
@@ -40,73 +49,69 @@ public class RecentChannelsManager {
                                 resolver.delete(TvContractCompat.buildPreviewProgramUri(internalId), null, null);
                             }
                         }
-                    } finally {
-                        cursor.close();
                     }
                 }
 
-                String deepLink = "hanaplayer://play?" +
-                    "url=" + Uri.encode(channel.url) +
-                    "&name=" + Uri.encode(channel.name) +
-                    "&license=" + Uri.encode(channel.licenseKey != null ? channel.licenseKey : "") +
-                    "&user_agent=" + Uri.encode(channel.userAgent != null ? channel.userAgent : "") +
-                    "&playlist_type=recents";
+                String deepLink = TvHomeScreenHelper.buildDeepLink(channel, "recents");
+                int currentTimestampSeconds = (int) (System.currentTimeMillis() / 1000);
 
-                android.content.ContentValues values = new android.content.ContentValues();
-                values.put(TvContractCompat.PreviewPrograms.COLUMN_CHANNEL_ID, channelId);
-                values.put(TvContractCompat.PreviewPrograms.COLUMN_TITLE, channel.name);
-                values.put(TvContractCompat.PreviewPrograms.COLUMN_INTENT_URI, deepLink);
-                values.put(TvContractCompat.PreviewPrograms.COLUMN_TYPE, TvContractCompat.PreviewPrograms.TYPE_CHANNEL);
+                PreviewProgram.Builder builder = new PreviewProgram.Builder()
+                        .setChannelId(channelId)
+                        .setTitle(channel.name != null ? channel.name : "")
+                        .setIntentUri(Uri.parse(deepLink))
+                        .setType(TvContractCompat.PreviewPrograms.TYPE_CHANNEL)
+                        .setPosterArtAspectRatio(TvContractCompat.PreviewPrograms.ASPECT_RATIO_4_3)
+                        .setWeight(currentTimestampSeconds);
 
-                values.put(TvContractCompat.PreviewPrograms.COLUMN_POSTER_ART_ASPECT_RATIO, TvContractCompat.PreviewPrograms.ASPECT_RATIO_4_3);
+                if (channel.logo != null && !channel.logo.trim().isEmpty()) {
+                    try {
+                        builder.setPosterArtUri(Uri.parse(channel.logo));
+                    } catch (Exception ignored) {}
+                }
 
-                values.put("weight", (int) (System.currentTimeMillis() / 1000));
-                values.put("last_engagement_time_utc_millis", System.currentTimeMillis());
+                PreviewProgram program = builder.build();
+                resolver.insert(TvContractCompat.PreviewPrograms.CONTENT_URI, program.toContentValues());
 
-                values.put(TvContractCompat.PreviewPrograms.COLUMN_POSTER_ART_URI, channel.logo);
-
-                resolver.insert(TvContractCompat.PreviewPrograms.CONTENT_URI, values);
-                pruneOldPrograms(context, channelId);
+                pruneOldPrograms(appContext, channelId);
 
             } catch (IllegalArgumentException e) {
-                Log.e("TV_HOME", "Unknown URL: device likely missing TvProvider", e);
+                Log.e(TAG, "Unknown URL: device likely missing TvProvider", e);
             } catch (Exception e) {
-                Log.e("TV_HOME", "Error adding channel to home screen", e);
+                Log.e(TAG, "Error adding channel to home screen", e);
             }
-        }).start();
+        });
     }
 
-    private static long getOrCreateChannel(Context context) {
+    private static long getOrCreateChannel(@NonNull Context context) {
         android.content.SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
         long id = prefs.getLong(KEY_CHANNEL_ID, -1);
         if (id == -1) {
             id = TvHomeScreenHelper.createPreviewChannel(context);
-            prefs.edit().putLong(KEY_CHANNEL_ID, id).apply();
+            if (id != -1) {
+                prefs.edit().putLong(KEY_CHANNEL_ID, id).apply();
+            }
         }
         return id;
     }
 
-    private static void pruneOldPrograms(Context context, long channelId) {
+    private static void pruneOldPrograms(@NonNull Context context, long channelId) {
         ContentResolver resolver = context.getContentResolver();
         Uri uri = TvContractCompat.buildPreviewProgramsUriForChannel(channelId);
-        Cursor cursor = resolver.query(uri, new String[]{BaseColumns._ID}, null, null, BaseColumns._ID + " DESC");
-
-        if (cursor != null) {
-            try {
-                if (cursor.getCount() > MAX_RECENT_CHANNELS) {
-                    cursor.moveToPosition(MAX_RECENT_CHANNELS - 1);
-                    while (cursor.moveToNext()) {
-                        long idToDelete = cursor.getLong(0);
-                        resolver.delete(TvContractCompat.buildPreviewProgramUri(idToDelete), null, null);
-                    }
+        try (Cursor cursor = resolver.query(uri, new String[]{BaseColumns._ID}, null, null, BaseColumns._ID + " DESC")) {
+            if (cursor != null && cursor.getCount() > MAX_RECENT_CHANNELS) {
+                cursor.moveToPosition(MAX_RECENT_CHANNELS - 1);
+                while (cursor.moveToNext()) {
+                    long idToDelete = cursor.getLong(0);
+                    resolver.delete(TvContractCompat.buildPreviewProgramUri(idToDelete), null, null);
                 }
-            } finally {
-                cursor.close();
             }
+        } catch (Exception e) {
+            Log.e(TAG, "Error pruning old preview programs", e);
         }
     }
 
-    public static List<ChannelModel> getRecentChannels(Context context) {
+    @NonNull
+    public static List<ChannelModel> getRecentChannels(@NonNull Context context) {
         List<ChannelModel> recentList = new ArrayList<>();
         try {
             long channelId = getOrCreateChannel(context);
@@ -115,39 +120,33 @@ public class RecentChannelsManager {
             ContentResolver resolver = context.getContentResolver();
             Uri channelUri = TvContractCompat.buildPreviewProgramsUriForChannel(channelId);
 
-            String[] projection = {
-                TvContractCompat.PreviewPrograms.COLUMN_INTENT_URI,
-                TvContractCompat.PreviewPrograms.COLUMN_POSTER_ART_URI
-            };
-
-            Cursor cursor = resolver.query(channelUri, projection, null, null, "weight DESC");
-
-            if (cursor != null) {
-                try {
+            try (Cursor cursor = resolver.query(channelUri, null, null, null, "weight DESC")) {
+                if (cursor != null) {
                     while (cursor.moveToNext()) {
-                        String intentUriString = cursor.getString(cursor.getColumnIndexOrThrow(TvContractCompat.PreviewPrograms.COLUMN_INTENT_URI));
-                        String logoUri = cursor.getString(cursor.getColumnIndexOrThrow(TvContractCompat.PreviewPrograms.COLUMN_POSTER_ART_URI));
+                        try {
+                            PreviewProgram program = PreviewProgram.fromCursor(cursor);
+                            Uri intentUri = program.getIntentUri();
+                            if (intentUri != null) {
+                                ChannelModel model = new ChannelModel();
+                                model.url = intentUri.getQueryParameter("url");
+                                model.name = intentUri.getQueryParameter("name");
+                                model.licenseKey = intentUri.getQueryParameter("license");
+                                model.userAgent = intentUri.getQueryParameter("user_agent");
+                                Uri posterUri = program.getPosterArtUri();
+                                model.logo = posterUri != null ? posterUri.toString() : null;
 
-                        if (intentUriString != null) {
-                            Uri parsedUri = Uri.parse(intentUriString);
-                            ChannelModel model = new ChannelModel();
-                            model.url = parsedUri.getQueryParameter("url");
-                            model.name = parsedUri.getQueryParameter("name");
-                            model.licenseKey = parsedUri.getQueryParameter("license");
-                            model.userAgent = parsedUri.getQueryParameter("user_agent");
-                            model.logo = logoUri;
-
-                            if (model.url != null) {
-                                recentList.add(model);
+                                if (model.url != null && !model.url.isEmpty()) {
+                                    recentList.add(model);
+                                }
                             }
+                        } catch (Exception e) {
+                            Log.w(TAG, "Failed to parse preview program from cursor", e);
                         }
                     }
-                } finally {
-                    cursor.close();
                 }
             }
         } catch (Exception e) {
-            Log.e("TV_HOME", "Error fetching recent channels", e);
+            Log.e(TAG, "Error fetching recent channels", e);
         }
         return recentList;
     }

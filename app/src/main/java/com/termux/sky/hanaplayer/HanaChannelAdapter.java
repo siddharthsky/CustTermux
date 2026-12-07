@@ -2,7 +2,6 @@ package com.termux.sky.hanaplayer;
 
 import android.annotation.SuppressLint;
 import android.content.Context;
-import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -20,6 +19,7 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.bumptech.glide.Glide;
 import com.termux.R;
+import com.termux.sky.TxUtils;
 import com.termux.sky.plugin_parser.ChannelModel;
 
 import java.util.List;
@@ -60,10 +60,17 @@ public class HanaChannelAdapter extends RecyclerView.Adapter<HanaChannelAdapter.
 
     @SuppressLint("NotifyDataSetChanged")
     public void setFavNumberConfig(boolean isFavoritesTab, boolean showNumbers, String startNumberStr) {
+        setFavNumberConfig(isFavoritesTab, showNumbers, startNumberStr, true);
+    }
+
+    @SuppressLint("NotifyDataSetChanged")
+    public void setFavNumberConfig(boolean isFavoritesTab, boolean showNumbers, String startNumberStr, boolean notify) {
         this.isFavoritesTab = isFavoritesTab;
         this.showFavNumbers = showNumbers;
         this.favStartNumberStr = (startNumberStr == null || startNumberStr.trim().isEmpty()) ? "001" : startNumberStr.trim();
-        notifyDataSetChanged();
+        if (notify) {
+            notifyDataSetChanged();
+        }
     }
 
     private String formatChannelNumber(int position) {
@@ -80,9 +87,6 @@ public class HanaChannelAdapter extends RecyclerView.Adapter<HanaChannelAdapter.
     @Override
     public VH onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
         Context ctx = parent.getContext();
-
-        SharedPreferences prefs = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE);
-        boolean isCatchupEnabled = prefs.getBoolean("5006_catchup", false);
 
         float density = ctx.getResources().getDisplayMetrics().density;
 
@@ -224,7 +228,7 @@ public class HanaChannelAdapter extends RecyclerView.Adapter<HanaChannelAdapter.
 
         card.addView(rootFrame);
 
-        return new VH(card, logo, name, favIcon, catchupIcon, numberBadge, focusBorder, isCatchupEnabled);
+        return new VH(card, logo, name, favIcon, catchupIcon, numberBadge, focusBorder);
     }
 
     @Override
@@ -237,20 +241,7 @@ public class HanaChannelAdapter extends RecyclerView.Adapter<HanaChannelAdapter.
         holder.focusBorder.animate().cancel();
 
         
-        boolean isCatchupChannel = false;
-        String activePort = channel.originPort;
-        if (activePort == null || activePort.trim().isEmpty()) {
-            activePort = channel.url != null && channel.url.contains("5007") ? "5007" : "0";
-        }
-
-        if ("5006".equals(activePort)) {
-            if (holder.isCatchupEnabled) {
-                isCatchupChannel = ChannelDataManager.isCatchupAvailable(holder.itemView.getContext(), channel.id);
-            }
-        }
-
-
-        holder.catchupIcon.setVisibility(isCatchupChannel ? View.VISIBLE : View.GONE);
+        holder.catchupIcon.setVisibility(View.GONE);
 
         boolean shouldShowNumber = isFavoritesTab && showFavNumbers;
         if (shouldShowNumber) {
@@ -260,11 +251,7 @@ public class HanaChannelAdapter extends RecyclerView.Adapter<HanaChannelAdapter.
             holder.numberBadge.setVisibility(View.GONE);
         }
 
-        // Prevent catchupIcon from overlapping numberBadge when both are visible
-        float density = holder.itemView.getContext().getResources().getDisplayMetrics().density;
-        FrameLayout.LayoutParams catchupLp = (FrameLayout.LayoutParams) holder.catchupIcon.getLayoutParams();
-        catchupLp.topMargin = (shouldShowNumber && isCatchupChannel) ? (int) (28 * density) : (int) (6 * density);
-        holder.catchupIcon.setLayoutParams(catchupLp);
+
         
 
         if (position == movingPosition) {
@@ -279,11 +266,19 @@ public class HanaChannelAdapter extends RecyclerView.Adapter<HanaChannelAdapter.
             holder.focusBorder.setAlpha(0f);
         }
 
-        Glide.with(holder.itemView.getContext())
-            .load(channel.logo)
-            .placeholder(R.drawable.tx_broken_image)
-            .dontAnimate()
-            .into(holder.logo);
+        Context context = holder.itemView.getContext();
+        if (TxUtils.isValidContextForGlide(context)) {
+            try {
+                Glide.with(context)
+                    .load(channel.logo)
+                    .format(com.bumptech.glide.load.DecodeFormat.PREFER_RGB_565)
+                    .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.ALL)
+                    .override(160, 160)
+                    .placeholder(R.drawable.tx_broken_image)
+                    .dontAnimate()
+                    .into(holder.logo);
+            } catch (Exception ignored) {}
+        }
 
         
         holder.itemView.setOnClickListener(v -> {
@@ -327,7 +322,12 @@ public class HanaChannelAdapter extends RecyclerView.Adapter<HanaChannelAdapter.
     @Override
     public void onViewRecycled(@NonNull VH holder) {
         super.onViewRecycled(holder);
-        Glide.with(holder.itemView.getContext()).clear(holder.logo);
+        Context context = holder.itemView.getContext();
+        if (TxUtils.isValidContextForGlide(context)) {
+            try {
+                Glide.with(context).clear(holder.logo);
+            } catch (Exception ignored) {}
+        }
         holder.itemView.animate().cancel();
         holder.focusBorder.animate().cancel();
     }
@@ -352,9 +352,8 @@ public class HanaChannelAdapter extends RecyclerView.Adapter<HanaChannelAdapter.
         ImageView catchupIcon;
         TextView numberBadge;
         View focusBorder;
-        boolean isCatchupEnabled;
 
-        VH(View v, ImageView logo, TextView name, ImageView favIcon, ImageView catchupIcon, TextView numberBadge, View focusBorder, boolean isCatchupEnabled) {
+        VH(View v, ImageView logo, TextView name, ImageView favIcon, ImageView catchupIcon, TextView numberBadge, View focusBorder) {
             super(v);
             this.logo = logo;
             this.name = name;
@@ -362,7 +361,6 @@ public class HanaChannelAdapter extends RecyclerView.Adapter<HanaChannelAdapter.
             this.catchupIcon = catchupIcon;
             this.numberBadge = numberBadge;
             this.focusBorder = focusBorder;
-            this.isCatchupEnabled = isCatchupEnabled;
         }
     }
 }

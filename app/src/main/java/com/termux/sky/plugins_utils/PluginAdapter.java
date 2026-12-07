@@ -1,21 +1,26 @@
 package com.termux.sky.plugins_utils;
 
-import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.*;
 import android.widget.*;
 
 import androidx.annotation.NonNull;
+import androidx.appcompat.widget.PopupMenu;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.termux.R;
-import androidx.appcompat.widget.PopupMenu;
+import com.termux.sky.TxVerify;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class PluginAdapter extends RecyclerView.Adapter<PluginAdapter.VH> {
 
@@ -23,6 +28,11 @@ public class PluginAdapter extends RecyclerView.Adapter<PluginAdapter.VH> {
     private static final int MENU_UPDATE = 2;
     private static final int MENU_SUPPORT = 3;
     private static final int MENU_DELETE = 4;
+    private static final int MENU_MANAGE_EPG = 5;
+    private static final int MENU_AUTO_ACTIVATE = 6;
+
+    private static final ExecutorService statusCheckExecutor = Executors.newFixedThreadPool(3);
+    private static final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     public interface OnDeleteClick {
         void onDelete(Plugin plugin, int position);
@@ -31,6 +41,7 @@ public class PluginAdapter extends RecyclerView.Adapter<PluginAdapter.VH> {
     public interface OnLoginClick {
         void onLogin(Plugin plugin, int position);
     }
+
     public interface OnUpdateClick {
         void onUpdate(Plugin plugin, int position);
     }
@@ -43,13 +54,13 @@ public class PluginAdapter extends RecyclerView.Adapter<PluginAdapter.VH> {
         void onSupport(Plugin plugin, int position);
     }
 
-    List<Plugin> list;
-    Context ctx;
-    OnDeleteClick deleteListener;
-    OnLoginClick loginListener;
-    OnUpdateClick updateListener;
-    OnWatchClick watchListener;
-    OnSupportClick supportListener;
+    private final List<Plugin> list;
+    private final Context ctx;
+    private final OnDeleteClick deleteListener;
+    private final OnLoginClick loginListener;
+    private final OnUpdateClick updateListener;
+    private final OnWatchClick watchListener;
+    private final OnSupportClick supportListener;
 
     public PluginAdapter(Context ctx, List<Plugin> list, OnLoginClick login_listener, OnUpdateClick update_listener, OnWatchClick watch_listener, OnSupportClick support_listener, OnDeleteClick listener) {
         this.ctx = ctx;
@@ -70,11 +81,31 @@ public class PluginAdapter extends RecyclerView.Adapter<PluginAdapter.VH> {
 
     @Override
     public void onBindViewHolder(@NonNull VH h, int pos) {
-
         Plugin current = list.get(pos);
 
         h.name.setText(current.title);
-        if (current.playlist_h == Boolean.TRUE) {
+
+        if (Boolean.TRUE.equals(current.experimental)) {
+            h.experimentalBadge.setVisibility(View.VISIBLE);
+        } else {
+            h.experimentalBadge.setVisibility(View.GONE);
+        }
+
+        boolean hasUpdate = PluginUpdateChecker.isUpdateAvailable(current.port);
+        if (hasUpdate) {
+            h.updateAvailableBtn.setVisibility(View.VISIBLE);
+            h.updateAvailableBtn.setOnClickListener(v -> {
+                int adapterPos = h.getAdapterPosition();
+                if (adapterPos != RecyclerView.NO_POSITION && updateListener != null) {
+                    updateListener.onUpdate(current, adapterPos);
+                }
+            });
+        } else {
+            h.updateAvailableBtn.setVisibility(View.GONE);
+            h.updateAvailableBtn.setOnClickListener(null);
+        }
+
+        if (Boolean.TRUE.equals(current.playlist_h)) {
             h.playlist.setText("playlist.m3u8");
         } else {
             h.playlist.setText(getDisplayName(current.playlist));
@@ -84,47 +115,30 @@ public class PluginAdapter extends RecyclerView.Adapter<PluginAdapter.VH> {
 
         h.status.setText("Checking...");
 
-        new Thread(() -> {
+        final int currentPosition = pos;
+
+        statusCheckExecutor.execute(() -> {
             if (!isTool && (current == null || current.playlist == null)) {
-                ((Activity) ctx).runOnUiThread(() -> {
-                    int adapterPos = h.getAdapterPosition();
-                    if (adapterPos != RecyclerView.NO_POSITION) {
+                mainHandler.post(() -> {
+                    if (h.getAdapterPosition() == currentPosition) {
                         h.status.setText("Stopped");
                     }
                 });
                 return;
             }
 
-            boolean run = isTool || PluginUtils.isRunning(
-                (current.server_check_url != null && !current.server_check_url.isEmpty())
-                    ? current.server_check_url
-                    : current.playlist,
-                isTool
-            );
+            String checkUrl = (current.server_check_url != null && !current.server_check_url.trim().isEmpty())
+                ? current.server_check_url
+                : current.playlist;
 
-            ((Activity) ctx).runOnUiThread(() -> {
-                int adapterPos = h.getAdapterPosition();
+            boolean isRunning = isTool || PluginUtils.isRunning(checkUrl, isTool);
 
-                if (adapterPos != RecyclerView.NO_POSITION) {
-                    Plugin itemAtPos = list.get(adapterPos);
-
-                    if (itemAtPos != null) {
-                        boolean isSameItem = false;
-
-                        if (isTool) {
-                            isSameItem = itemAtPos.title != null && itemAtPos.title.equals(current.title);
-                        } else {
-                            isSameItem = itemAtPos.playlist != null && itemAtPos.playlist.equals(current.playlist);
-                        }
-
-
-                        if (isSameItem) {
-                            h.status.setText(run ? "Running" : "Stopped");
-                        }
-                    }
+            mainHandler.post(() -> {
+                if (h.getAdapterPosition() == currentPosition) {
+                    h.status.setText(isRunning ? "Running" : "Stopped");
                 }
             });
-        }).start();
+        });
 
         h.playlist.setOnClickListener(v -> {
             if (current.playlist != null &&
@@ -134,14 +148,14 @@ public class PluginAdapter extends RecyclerView.Adapter<PluginAdapter.VH> {
             }
 
             ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
-            if (current.playlist_h == Boolean.TRUE) {
-                cm.setPrimaryClip(ClipData.newPlainText("url", "playlist.m3u"));
+            if (cm != null) {
+                if (Boolean.TRUE.equals(current.playlist_h)) {
+                    cm.setPrimaryClip(ClipData.newPlainText("url", "playlist.m3u"));
+                } else {
+                    cm.setPrimaryClip(ClipData.newPlainText("url", current.playlist));
+                }
+                Toast.makeText(ctx, "Playlist URL Copied", Toast.LENGTH_SHORT).show();
             }
-            else {
-                cm.setPrimaryClip(ClipData.newPlainText("url", current.playlist));
-            }
-
-            Toast.makeText(ctx, "Playlist URL Copied", Toast.LENGTH_SHORT).show();
         });
 
         if (current.login_url == null || current.login_url.trim().isEmpty()) {
@@ -156,9 +170,10 @@ public class PluginAdapter extends RecyclerView.Adapter<PluginAdapter.VH> {
             });
         }
 
-
         if (isTool) {
             h.watchBtnText.setText("OPEN");
+        } else {
+            h.watchBtnText.setText("WATCH");
         }
         h.watch.setVisibility(View.VISIBLE);
         h.watch.setOnClickListener(v -> {
@@ -168,7 +183,6 @@ public class PluginAdapter extends RecyclerView.Adapter<PluginAdapter.VH> {
         });
 
         h.settingsBtn.setOnClickListener(v -> {
-
             Context wrapper = new ContextThemeWrapper(ctx, R.style.CustomPopupMenuTheme);
             PopupMenu popup = new PopupMenu(wrapper, h.settingsBtn);
 
@@ -176,11 +190,13 @@ public class PluginAdapter extends RecyclerView.Adapter<PluginAdapter.VH> {
                 Field field = popup.getClass().getDeclaredField("mPopup");
                 field.setAccessible(true);
                 Object menuPopupHelper = field.get(popup);
-                Class<?> cls = Class.forName(menuPopupHelper.getClass().getName());
-                Method setForceIcons = cls.getMethod("setForceShowIcon", boolean.class);
-                setForceIcons.invoke(menuPopupHelper, true);
+                if (menuPopupHelper != null) {
+                    Class<?> cls = Class.forName(menuPopupHelper.getClass().getName());
+                    Method setForceIcons = cls.getMethod("setForceShowIcon", boolean.class);
+                    setForceIcons.invoke(menuPopupHelper, true);
+                }
             } catch (Exception e) {
-                e.printStackTrace();
+                // Ignore popup menu icon reflection exceptions
             }
 
             if (current.login_url != null && !current.login_url.trim().isEmpty()) {
@@ -201,7 +217,21 @@ public class PluginAdapter extends RecyclerView.Adapter<PluginAdapter.VH> {
                     .setIcon(R.drawable.tx_support);
             }
 
-            popup.getMenu().add(Menu.NONE, MENU_DELETE, 3, "Delete Plugin")
+            if (!isTool) {
+                popup.getMenu().add(Menu.NONE, MENU_MANAGE_EPG, 3, "Manage EPG URLs")
+                    .setIcon(R.drawable.tx_settings);
+            }
+
+            if (current.port == 8180 && TxVerify.isPremium(ctx)) {
+                SharedPreferences sp = ctx.getSharedPreferences("plugins_pref", Context.MODE_PRIVATE);
+                boolean autoActivate = sp.getBoolean("auto_activate_8180", true);
+                MenuItem autoActivateItem = popup.getMenu().add(Menu.NONE, MENU_AUTO_ACTIVATE, 4, "Auto Activate Playlist on Start");
+                autoActivateItem.setCheckable(true);
+                autoActivateItem.setChecked(autoActivate);
+                autoActivateItem.setIcon(R.drawable.tx_boot);
+            }
+
+            popup.getMenu().add(Menu.NONE, MENU_DELETE, 5, "Delete Plugin")
                 .setIcon(R.drawable.tx_del);
 
             popup.setOnMenuItemClickListener(item -> {
@@ -217,6 +247,17 @@ public class PluginAdapter extends RecyclerView.Adapter<PluginAdapter.VH> {
                         return true;
                     case MENU_SUPPORT:
                         if (supportListener != null) supportListener.onSupport(current, position);
+                        return true;
+                    case MENU_MANAGE_EPG:
+                        PluginEpgDialog.show(ctx, current, null);
+                        return true;
+                    case MENU_AUTO_ACTIVATE:
+                        SharedPreferences sp = ctx.getSharedPreferences("plugins_pref", Context.MODE_PRIVATE);
+                        boolean currentState = sp.getBoolean("auto_activate_8180", true);
+                        boolean newState = !currentState;
+                        sp.edit().putBoolean("auto_activate_8180", newState).apply();
+                        item.setChecked(newState);
+                        Toast.makeText(ctx, "Auto Activate Playlist on Start: " + (newState ? "ON" : "OFF"), Toast.LENGTH_SHORT).show();
                         return true;
                     case MENU_DELETE:
                         if (deleteListener != null) deleteListener.onDelete(current, position);
@@ -251,19 +292,23 @@ public class PluginAdapter extends RecyclerView.Adapter<PluginAdapter.VH> {
     }
 
     @Override
-    public int getItemCount() { return list.size(); }
+    public int getItemCount() {
+        return list.size();
+    }
 
     static class VH extends RecyclerView.ViewHolder {
 
-        TextView name, status, playlist, watchBtnText;
-        ImageButton settingsBtn;
+        TextView name, experimentalBadge, status, playlist, watchBtnText;
+        ImageButton settingsBtn, updateAvailableBtn;
         LinearLayout watch, login;
 
         VH(View v) {
             super(v);
             name = v.findViewById(R.id.pluginName);
+            experimentalBadge = v.findViewById(R.id.experimentalBadge);
             status = v.findViewById(R.id.pluginStatus);
             playlist = v.findViewById(R.id.pluginPlaylist);
+            updateAvailableBtn = v.findViewById(R.id.updateAvailableBtn);
             watch = v.findViewById(R.id.watchBtn);
             watchBtnText = v.findViewById(R.id.watchBtnText);
 

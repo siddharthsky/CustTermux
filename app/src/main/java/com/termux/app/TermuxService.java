@@ -7,6 +7,7 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ServiceInfo;
 import android.content.res.Resources;
 import android.net.wifi.WifiManager;
 import android.os.Binder;
@@ -203,7 +204,22 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
     /** Make service run in foreground mode. */
     private void runStartForeground() {
         setupNotificationChannel();
-        startForeground(TermuxConstants.TERMUX_APP_NOTIFICATION_ID, buildNotification());
+        Notification notification = buildNotification();
+        if (notification == null) return;
+        if (Build.VERSION.SDK_INT >= 34) {
+            try {
+                startForeground(TermuxConstants.TERMUX_APP_NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            } catch (Throwable e) {
+                Logger.logError(LOG_TAG, "Failed startForeground with type specialUse: " + e.getMessage());
+                try {
+                    startForeground(TermuxConstants.TERMUX_APP_NOTIFICATION_ID, notification);
+                } catch (Throwable ex) {
+                    Logger.logError(LOG_TAG, "Failed startForeground fallback: " + ex.getMessage());
+                }
+            }
+        } else {
+            startForeground(TermuxConstants.TERMUX_APP_NOTIFICATION_ID, notification);
+        }
     }
 
     /** Make service leave foreground mode. */

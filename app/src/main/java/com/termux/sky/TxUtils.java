@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -44,8 +45,12 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.net.ConnectException;
 import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
 import java.net.URL;
+import java.net.UnknownHostException;
+import java.nio.charset.StandardCharsets;
 import java.security.cert.X509Certificate;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -64,6 +69,8 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
 
+import com.termux.sky.plugins_utils.PluginUtils;
+
 public class TxUtils {
 
 
@@ -76,6 +83,41 @@ public class TxUtils {
 
     public static final int REQUEST_CODE_RESTORE = 8008;
     private static final int XOR_KEY = 42;
+
+    public static boolean isTVDevice(Context context) {
+        if (context == null) return false;
+        try {
+            android.content.pm.PackageManager pm = context.getPackageManager();
+            if (pm != null) {
+                if (pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)) {
+                    return true;
+                }
+                if (pm.hasSystemFeature("android.hardware.type.television") ||
+                    pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TELEVISION)) {
+                    return true;
+                }
+                if (pm.hasSystemFeature("amazon.hardware.fire_tv") ||
+                    pm.hasSystemFeature("com.amazon.hardware.tv_screen")) {
+                    return true;
+                }
+            }
+
+            android.app.UiModeManager uiModeManager = (android.app.UiModeManager) context.getSystemService(Context.UI_MODE_SERVICE);
+            if (uiModeManager != null && uiModeManager.getCurrentModeType() == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION) {
+                return true;
+            }
+
+            if ("Amazon".equalsIgnoreCase(android.os.Build.MANUFACTURER)) {
+                String model = android.os.Build.MODEL != null ? android.os.Build.MODEL.toLowerCase() : "";
+                if (model.startsWith("aft") || model.contains("fire") || model.contains("tv")) {
+                    return true;
+                }
+            }
+        } catch (Exception e) {
+            Log.e("TxUtils", "Error checking TV device status", e);
+        }
+        return false;
+    }
 
     public static void showCustomToast(Context context, String message) {
         LayoutInflater inflater = LayoutInflater.from(context);
@@ -738,6 +780,35 @@ public class TxUtils {
         }
     }
 
+    public static boolean isLocalhost(String host) {
+        if (host == null) return false;
+        String lower = host.toLowerCase(Locale.ROOT);
+        return lower.equals("localhost") || lower.equals("127.0.0.1") || lower.equals("::1") || lower.equals("0.0.0.0");
+    }
+
+    public static void bypassSslForLocalhost(HttpsURLConnection httpsConn) throws Exception {
+        TrustManager[] trustAllCerts = new TrustManager[]{
+            new X509TrustManager() {
+                @Override
+                public void checkClientTrusted(X509Certificate[] chain, String authType) {}
+
+                @Override
+                public void checkServerTrusted(X509Certificate[] chain, String authType) {}
+
+                @Override
+                public X509Certificate[] getAcceptedIssuers() {
+                    return new X509Certificate[0];
+                }
+            }
+        };
+
+        SSLContext sc = SSLContext.getInstance("TLS");
+        sc.init(null, trustAllCerts, new java.security.SecureRandom());
+
+        httpsConn.setSSLSocketFactory(sc.getSocketFactory());
+        httpsConn.setHostnameVerifier((hostname, session) -> true);
+    }
+
     public static void checkPluginAndStartService(Context context, int targetPort, boolean showToast, boolean isPremium) {
 
         if (!isPremium) {
@@ -746,6 +817,15 @@ public class TxUtils {
         }
 
         SharedPreferences sharedPreferences = context.getSharedPreferences("plugins_pref", Context.MODE_PRIVATE);
+
+        if (targetPort == 8180) {
+            boolean autoActivate = sharedPreferences.getBoolean("auto_activate_8180", true);
+            if (!autoActivate) {
+                Log.d("DRM_LAUNCHER", "Auto activation of playlist for port 8180 is turned off.");
+                return;
+            }
+        }
+
         String pluginsJson = sharedPreferences.getString("plugins", "[]");
 
         boolean isPluginInstalled = false;
@@ -767,6 +847,7 @@ public class TxUtils {
         if (isPluginInstalled) {
             Log.d("DRM_LAUNCHER", "Plugin found on port " + targetPort + ". Starting DRM activation service...");
             Intent serviceIntent = new Intent(context, DrmActivationService.class);
+            serviceIntent.putExtra("port", targetPort);
             serviceIntent.putExtra("toast", showToast);
             context.startService(serviceIntent);
         } else {
@@ -797,15 +878,32 @@ public class TxUtils {
                     continue;
                 }
 
+                boolean isLocal = false;
+                try {
+                    URL u = new URL(targetPlaylistUrl);
+                    isLocal = isLocalhost(u.getHost());
+                } catch (Exception ignored) {}
+
+                String checkUrl = (plugin.server_check_url != null && !plugin.server_check_url.isEmpty())
+                        ? plugin.server_check_url : targetPlaylistUrl;
+
+                if (isLocal) {
+                    boolean isPremium = TxVerify.isPremium(context);
+                    checkPluginAndStartService(context, targetPort, false, isPremium);
+
+                    if (!PluginUtils.isRunning(checkUrl, plugin.tool)) {
+                        Log.w("PLAYLIST_UPDATER", "Local server for port " + targetPort + " is not running. Skipping background update.");
+                        continue;
+                    }
+                }
 
                 HttpURLConnection connection = null;
                 try {
                     URL url = new URL(targetPlaylistUrl);
                     connection = (HttpURLConnection) url.openConnection();
 
-                    // Bypass SSL verification only for localhost / 127.0.0.1
-                    if (connection instanceof HttpsURLConnection &&
-                        ("localhost".equalsIgnoreCase(url.getHost()) || "127.0.0.1".equals(url.getHost()))) {
+                    // Bypass SSL verification for localhost / 127.0.0.1
+                    if (connection instanceof HttpsURLConnection && isLocalhost(url.getHost())) {
                         bypassSslForLocalhost((HttpsURLConnection) connection);
                     }
                     
@@ -813,8 +911,38 @@ public class TxUtils {
                     connection.setReadTimeout(10000);
                     connection.setRequestMethod("GET");
 
-                    if (connection.getResponseCode() == HttpURLConnection.HTTP_OK) {
-                        BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getInputStream()));
+                    int responseCode = -1;
+                    try {
+                        responseCode = connection.getResponseCode();
+                    } catch (ConnectException | SocketTimeoutException e) {
+                        if (isLocal) {
+                            String fallbackUrl = null;
+                            if (targetPlaylistUrl.contains("localhost")) {
+                                fallbackUrl = targetPlaylistUrl.replace("localhost", "127.0.0.1");
+                            } else if (targetPlaylistUrl.contains("127.0.0.1")) {
+                                fallbackUrl = targetPlaylistUrl.replace("127.0.0.1", "localhost");
+                            }
+                            if (fallbackUrl != null) {
+                                connection.disconnect();
+                                URL fUrl = new URL(fallbackUrl);
+                                connection = (HttpURLConnection) fUrl.openConnection();
+                                if (connection instanceof HttpsURLConnection && isLocalhost(fUrl.getHost())) {
+                                    bypassSslForLocalhost((HttpsURLConnection) connection);
+                                }
+                                connection.setConnectTimeout(10000);
+                                connection.setReadTimeout(10000);
+                                connection.setRequestMethod("GET");
+                                responseCode = connection.getResponseCode();
+                            } else {
+                                throw e;
+                            }
+                        } else {
+                            throw e;
+                        }
+                    }
+
+                    if (responseCode == HttpURLConnection.HTTP_OK) {
+                        BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8));
                         StringBuilder result = new StringBuilder();
                         String line;
                         while ((line = reader.readLine()) != null) {
@@ -823,13 +951,11 @@ public class TxUtils {
                         reader.close();
                         String content = result.toString();
 
-                        
                         List<ChannelModel> channels = M3UParser.parse(content); 
 
                         if (!channels.isEmpty()) {
                             String portStr = String.valueOf(targetPort);
 
-                            
                             if (M3UParser.existsInPrefs(context, portStr)) { 
                                 List<ChannelModel> existingChannels = M3UParser.getFromPrefs(context, portStr); 
                                 Set<String> favoriteUrls = new HashSet<>();
@@ -847,17 +973,18 @@ public class TxUtils {
                                 }
                             }
 
-                            
                             M3UParser.saveToPrefs(context, portStr, channels); 
+                            M3UParser.saveEpgUrls(context, portStr, M3UParser.extractEpgUrls(content));
                             Log.d("PLAYLIST_UPDATER", "Playlist for port " + targetPort + " successfully updated.");
                         } else {
                             Log.w("PLAYLIST_UPDATER", "Parsed playlist is empty for port " + targetPort);
                         }
                     } else {
-                        Log.e("PLAYLIST_UPDATER", "Failed to fetch playlist for port " + targetPort + ". HTTP Code: " + connection.getResponseCode());
+                        Log.e("PLAYLIST_UPDATER", "Failed to fetch playlist for port " + targetPort + ". HTTP Code: " + responseCode);
                     }
+                } catch (ConnectException | SocketTimeoutException | UnknownHostException e) {
+                    Log.w("PLAYLIST_UPDATER", "Could not connect to playlist for port " + targetPort + " (" + targetPlaylistUrl + "): " + e.getMessage());
                 } catch (Exception e) {
-                    
                     Log.e("PLAYLIST_UPDATER", "Error updating playlist for port " + targetPort, e);
                 } finally {
                     if (connection != null) {
@@ -868,31 +995,6 @@ public class TxUtils {
 
             Log.d("PLAYLIST_UPDATER", "All plugin playlists update cycle finished.");
         });
-    }
-
-    private static void bypassSslForLocalhost(HttpsURLConnection httpsConn) throws Exception {
-        TrustManager[] trustAllCerts = new TrustManager[]{
-            new X509TrustManager() {
-                @Override
-                public void checkClientTrusted(X509Certificate[] chain, String authType) {}
-
-                @Override
-                public void checkServerTrusted(X509Certificate[] chain, String authType) {}
-
-                @Override
-                public X509Certificate[] getAcceptedIssuers() {
-                    return new X509Certificate[0];
-                }
-            }
-        };
-
-        SSLContext sc = SSLContext.getInstance("TLS");
-        sc.init(null, trustAllCerts, new java.security.SecureRandom());
-
-        httpsConn.setSSLSocketFactory(sc.getSocketFactory());
-        httpsConn.setHostnameVerifier((hostname, session) ->
-            "localhost".equalsIgnoreCase(hostname) || "127.0.0.1".equals(hostname)
-        );
     }
 
     public void ensureServerIsRunning(Context context) {
@@ -911,5 +1013,24 @@ public class TxUtils {
         } catch (Exception e) {
             Log.e("DRM_PLAYER", "Could not start background server", e);
         }
+    }
+
+    public static boolean isValidContextForGlide(Context context) {
+        if (context == null) {
+            return false;
+        }
+        Context current = context;
+        while (current instanceof ContextWrapper) {
+            if (current instanceof Activity) {
+                Activity activity = (Activity) current;
+                return !activity.isDestroyed() && !activity.isFinishing();
+            }
+            Context base = ((ContextWrapper) current).getBaseContext();
+            if (base == null || base == current) {
+                break;
+            }
+            current = base;
+        }
+        return true;
     }
 }

@@ -321,7 +321,8 @@
                         android:layout_width="40dp"
                         android:layout_height="40dp"
                         android:src="@drawable/ic_settings"
-                        android:background="@null"
+                        android:background="@drawable/golden_focus_selector"
+                        android:focusable="true"
                         android:contentDescription="@string/action_open_settings"
                         app:tint="?attr/termuxActivityDrawerImageTint" />
                 </LinearLayout>
@@ -349,6 +350,9 @@
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
                         android:textColor="#FFFFFF"
+                        android:background="@drawable/golden_focus_selector"
+                        app:backgroundTint="@null"
+                        android:focusable="true"
                         android:text="@string/action_toggle_soft_keyboard" />
 
                     <com.google.android.material.button.MaterialButton
@@ -358,6 +362,9 @@
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
                         android:textColor="#FFFFFF"
+                        android:background="@drawable/golden_focus_selector"
+                        app:backgroundTint="@null"
+                        android:focusable="true"
                         android:text="@string/action_new_session" />
                 </LinearLayout>
             </LinearLayout>

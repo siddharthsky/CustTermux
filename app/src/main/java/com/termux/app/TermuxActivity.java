@@ -93,6 +93,8 @@ import com.termux.terminal.TerminalSessionClient;
 import com.termux.view.TerminalView;
 import com.termux.view.TerminalViewClient;
 
+import java.util.concurrent.Executors;
+
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
@@ -250,7 +252,6 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
 
     TxController termuxController = new TxController(this);
-    TxStartupChecker txStartupChecker = new TxStartupChecker(this);
 
     private TextView ipAddressText;
     private TextView storageStatus;
@@ -262,6 +263,9 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     private TextView overlayDot;
 
     private TextView restartBanner;
+
+    private Button button5;
+    private android.animation.ObjectAnimator pluginBtnAnimator;
 
     private AutoAppRedirectDialog redirect;
     private boolean redirectShown = false;
@@ -308,8 +312,11 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         if (savedInstanceState != null)
             mIsActivityRecreated = savedInstanceState.getBoolean(ARG_ACTIVITY_RECREATED, false);
 
-        // Delete ReportInfo serialized object files from cache older than 14 days
-        ReportActivity.deleteReportInfoFilesOlderThanXDays(this, 14, false);
+        // Delete ReportInfo serialized object files from cache older than 14 days asynchronously
+        Executors.newSingleThreadExecutor().execute(() -> {
+            ReportActivity.deleteReportInfoFilesOlderThanXDays(TermuxActivity.this, 14, false);
+            clearUpdateCache();
+        });
 
         // Load Termux app SharedProperties from disk
         mProperties = TermuxAppSharedProperties.getProperties();
@@ -369,7 +376,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         Button button2 = findViewById(R.id.button2);
         Button button3 = findViewById(R.id.button3);
         Button button4 = findViewById(R.id.button4);
-        Button button5 = findViewById(R.id.button5);
+        button5 = findViewById(R.id.button5);
         Button buttonHana = findViewById(R.id.buttonHana);
 //        Button button6 = findViewById(R.id.button6);
 
@@ -466,8 +473,6 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 //            }
 //        });
 
-        clearUpdateCache();
-
 //        if (!BuildConfig.DEBUG) {
 //            checkForUpdate();
 //        }
@@ -479,7 +484,10 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         hanaPlayerViz();
 
         updateAllPlaylistsInBackground(this);
-        TxUtils.checkPluginAndStartService(this,8180, true, TxVerify.isPremium(this));
+        Executors.newSingleThreadExecutor().execute(() -> {
+            boolean isPremium = TxVerify.isPremium(TermuxActivity.this);
+            TxUtils.checkPluginAndStartService(TermuxActivity.this, 8180, true, isPremium);
+        });
 
 //        new java.io.File(getFilesDir(), "epg_cache.json").delete(); getSharedPreferences("epg_prefs", MODE_PRIVATE).edit().clear().apply();
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -1086,16 +1094,24 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     };
 
     private void updateIpAddress() {
-        try {
-            String ipAddress = getIPAddress();
-            if (ipAddress == null) {
-                ipAddressText.setText("No Network");
-            } else {
-                ipAddressText.setText(ipAddress);
+        Executors.newSingleThreadExecutor().execute(() -> {
+            String ipAddress;
+            try {
+                ipAddress = getIPAddress();
+            } catch (Exception e) {
+                ipAddress = null;
             }
-        } catch (Exception e) {
-            ipAddressText.setText("Unavailable");
-        }
+            final String finalIp = ipAddress;
+            runOnUiThread(() -> {
+                if (ipAddressText != null) {
+                    if (finalIp == null) {
+                        ipAddressText.setText("No Network");
+                    } else {
+                        ipAddressText.setText(finalIp);
+                    }
+                }
+            });
+        });
     }
 
     private String getIPAddress() {
@@ -1220,6 +1236,8 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         File homeDir = new File(getFilesDir(), "home");
         File launchFile = new File(homeDir, ".launch");
 
+        redirectShown = false;
+
         if (redirectCheckTask != null) {
             handler.removeCallbacks(redirectCheckTask);
         }
@@ -1270,7 +1288,33 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         // notification with the crash details if it did
         TermuxCrashUtils.notifyAppCrashFromCrashLogFile(this, LOG_TAG);
 
+        checkPluginUpdatesAndAnimate();
+
         mIsOnResumeAfterOnCreate = false;
+    }
+
+    private void checkPluginUpdatesAndAnimate() {
+        if (button5 == null) return;
+        com.termux.sky.plugins_utils.PluginUpdateChecker.checkUpdatesAsync(this, (hasUpdates, ports) -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (hasUpdates) {
+                if (pluginBtnAnimator == null) {
+                    pluginBtnAnimator = android.animation.ObjectAnimator.ofFloat(button5, "alpha", 1.0f, 0.3f);
+                    pluginBtnAnimator.setDuration(600);
+                    pluginBtnAnimator.setRepeatCount(android.animation.ObjectAnimator.INFINITE);
+                    pluginBtnAnimator.setRepeatMode(android.animation.ObjectAnimator.REVERSE);
+                    pluginBtnAnimator.start();
+                } else if (!pluginBtnAnimator.isStarted()) {
+                    pluginBtnAnimator.start();
+                }
+            } else {
+                if (pluginBtnAnimator != null) {
+                    pluginBtnAnimator.cancel();
+                    pluginBtnAnimator = null;
+                    button5.setAlpha(1.0f);
+                }
+            }
+        });
     }
 
     private boolean checkSetupDone() {
@@ -1310,21 +1354,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     }
 
     private void showRedirectDialog() {
-        runOnUiThread(() -> {
-            if (redirect == null) {
-                redirect = new AutoAppRedirectDialog();
-            }
-
-            if (!redirect.isShowing()) {
-                if (!TxVerify.isPremium(this)) {
-                    redirect.preloadBanner(TermuxActivity.this);}
-                new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                    if (!isFinishing() && !isDestroyed()) {
-                        redirect.show(TermuxActivity.this);
-                    }
-                }, 200);
-            }
-        });
+        showRedirectOnce();
     }
 
     private void dismissRedirectDialog() {
@@ -1341,6 +1371,8 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     protected void onPause() {
         super.onPause();
 
+        redirectShown = false;
+
         if (launchObserver != null) {
             launchObserver.stopWatching();
             launchObserver = null;
@@ -1350,24 +1382,42 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
             handler.removeCallbacks(redirectCheckTask);
         }
 
+        if (pluginBtnAnimator != null) {
+            pluginBtnAnimator.cancel();
+            pluginBtnAnimator = null;
+            if (button5 != null) {
+                button5.setAlpha(1.0f);
+            }
+        }
+
         dismissRedirectDialog();
     }
 
-    public void showRedirectOnce() {
+    public synchronized void showRedirectOnce() {
         if (redirectShown) return;
 
         redirectShown = true;
+
+        if (redirectCheckTask != null) {
+            handler.removeCallbacks(redirectCheckTask);
+            redirectCheckTask = null;
+        }
 
         runOnUiThread(() -> {
             if (redirect == null) {
                 redirect = new AutoAppRedirectDialog();
             }
 
+            AutoAppRedirectDialog currentRedirect = redirect;
+
+            if (currentRedirect.isShowing()) return;
+
             if (!TxVerify.isPremium(this)) {
-                redirect.preloadBanner(TermuxActivity.this);}
+                currentRedirect.preloadBanner(TermuxActivity.this);
+            }
 
             new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                if (!isFinishing() && !isDestroyed()) {
+                if (!isFinishing() && !isDestroyed() && redirect == currentRedirect) {
                     redirect.show(TermuxActivity.this);
                 }
             }, 200);
@@ -1990,6 +2040,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         intentFilter.addAction(TERMUX_ACTIVITY.ACTION_NOTIFY_APP_CRASH);
         intentFilter.addAction(TERMUX_ACTIVITY.ACTION_RELOAD_STYLE);
         intentFilter.addAction(TERMUX_ACTIVITY.ACTION_REQUEST_PERMISSIONS);
+        intentFilter.addAction(TERMUX_ACTIVITY.ACTION_PLUGINS_READY);
 
         registerReceiver(mTermuxActivityBroadcastReceiver, intentFilter);
     }
@@ -2028,6 +2079,10 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
                     case TERMUX_ACTIVITY.ACTION_REQUEST_PERMISSIONS:
                         Logger.logDebug(LOG_TAG, "Received intent to request storage permissions");
                         requestStoragePermission(true);
+                        return;
+                    case TERMUX_ACTIVITY.ACTION_PLUGINS_READY:
+                        Logger.logDebug(LOG_TAG, "Received intent: PLUGINS_READY, triggering IPTV redirect");
+                        showRedirectOnce();
                         return;
                     default:
                 }

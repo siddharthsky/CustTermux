@@ -4,6 +4,7 @@ import android.app.Notification;
 import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Intent;
+import android.content.pm.ServiceInfo;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Build;
@@ -230,10 +231,19 @@ public class RunCommandService extends Service {
         }
 
         // Start TERMUX_SERVICE and pass it execution intent
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            this.startForegroundService(execIntent);
-        } else {
-            this.startService(execIntent);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                this.startForegroundService(execIntent);
+            } else {
+                this.startService(execIntent);
+            }
+        } catch (Exception e) {
+            Logger.logError(LOG_TAG, "Failed startForegroundService for TERMUX_SERVICE: " + e.getMessage());
+            try {
+                this.startService(execIntent);
+            } catch (Exception ex) {
+                Logger.logError(LOG_TAG, "Failed startService fallback for TERMUX_SERVICE: " + ex.getMessage());
+            }
         }
 
         return stopService();
@@ -247,7 +257,22 @@ public class RunCommandService extends Service {
     private void runStartForeground() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             setupNotificationChannel();
-            startForeground(TermuxConstants.TERMUX_RUN_COMMAND_NOTIFICATION_ID, buildNotification());
+            Notification notification = buildNotification();
+            if (notification == null) return;
+            if (Build.VERSION.SDK_INT >= 34) {
+                try {
+                    startForeground(TermuxConstants.TERMUX_RUN_COMMAND_NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                } catch (Throwable e) {
+                    Logger.logError(LOG_TAG, "Failed startForeground with type specialUse: " + e.getMessage());
+                    try {
+                        startForeground(TermuxConstants.TERMUX_RUN_COMMAND_NOTIFICATION_ID, notification);
+                    } catch (Throwable ex) {
+                        Logger.logError(LOG_TAG, "Failed startForeground fallback: " + ex.getMessage());
+                    }
+                }
+            } else {
+                startForeground(TermuxConstants.TERMUX_RUN_COMMAND_NOTIFICATION_ID, notification);
+            }
         }
     }
 

@@ -47,8 +47,12 @@ public class AutoAppRedirectDialog {
     private Banner preloadedBanner;
 
     @SuppressLint("UseCompatLoadingForDrawables")
-    public void show(Activity activity) {
+    public synchronized void show(Activity activity) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
+
+        if (dialog != null && dialog.isShowing()) {
             return;
         }
 
@@ -160,7 +164,9 @@ public class AutoAppRedirectDialog {
                 @Override
                 public void onFinish() {
                     isRedirecting = true;
-                    dialog.dismiss();
+                    if (dialog != null && dialog.isShowing()) {
+                        dialog.dismiss();
+                    }
                     launch(activity, pkg, cls, minimize);
                 }
             }.start();

@@ -19,8 +19,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.ViewFlipper;
 
-import androidx.activity.result.ActivityResultLauncher;
-import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 import androidx.core.graphics.drawable.DrawableCompat;
@@ -30,16 +29,15 @@ import com.termux.sky.TxUtils;
 
 public class SetupWizardActivity extends AppCompatActivity {
 
-    ViewFlipper flipper;
-    Button btnNext, btnBack, btnGrantStorage, btnGrantOverlay, btnGrantBattery;
-        TextView statusStorage, statusOverlay, statusBattery;
-    LinearLayout dots;
+    private static final String LOG_TAG = "SetupWizardActivity";
 
-    int step = 0;
-    int totalSteps = 5;
+    private ViewFlipper flipper;
+    private Button btnNext, btnBack, btnGrantStorage, btnGrantOverlay, btnGrantBattery;
+    private TextView statusStorage, statusOverlay, statusBattery;
+    private LinearLayout dots;
 
-
-    ActivityResultLauncher<String> storagePermissionLauncher;
+    private int step = 0;
+    private final int totalSteps = 6;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -58,18 +56,8 @@ public class SetupWizardActivity extends AppCompatActivity {
         btnGrantBattery = findViewById(R.id.btnGrantBattery);
         statusBattery = findViewById(R.id.txtBatteryStatus);
 
-
-
         setupDots();
         updateUI();
-
-        // STORAGE PERMISSION
-        storagePermissionLauncher =
-            registerForActivityResult(new ActivityResultContracts.RequestPermission(), isGranted -> {
-                if (isGranted) {
-                    nextStep();
-                }
-            });
 
         btnGrantStorage.setOnClickListener(v -> requestStorage());
         btnGrantOverlay.setOnClickListener(v -> requestOverlay());
@@ -79,41 +67,26 @@ public class SetupWizardActivity extends AppCompatActivity {
         btnBack.setOnClickListener(v -> backStep());
     }
 
-    // MAIN FLOW CONTROLLER
     private void handleNext() {
         nextStep();
     }
 
-    // STORAGE
+    /* ================= STORAGE ================= */
+
     @SuppressLint("ObsoleteSdkInt")
     private void requestStorage() {
-
-        Log.e("CTX", "SDK=" + Build.VERSION.SDK_INT);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            Log.e("CTX", "MANAGE_EXTERNAL_STORAGE=" + Environment.isExternalStorageManager());
-        }
-
-        if (isAndroidTV() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            if (hasStoragePermission()) {
-                TxUtils.showCustomToast(this, "Storage already granted");
-                updatePermissionStatus();
-                return;
-            }
-            requestPermissions(
-                new String[]{ Manifest.permission.READ_EXTERNAL_STORAGE },
-                101
-            );
+        if (hasStoragePermission()) {
+            TxUtils.showCustomToast(this, "Storage permission already granted");
+            updatePermissionStatus();
             return;
         }
 
-        // Android 11+
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        if (isTVDevice()) {
+            requestRuntimeStoragePermissions();
+            return;
+        }
 
-            if (Environment.isExternalStorageManager()) {
-                updatePermissionStatus();
-                return;
-            }
-
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !isLegacyStoragePossible()) {
             try {
                 Intent intent = new Intent(
                     Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
@@ -121,62 +94,54 @@ public class SetupWizardActivity extends AppCompatActivity {
                 );
                 startActivity(intent);
                 return;
-
             } catch (Exception e) {
-
                 try {
-                    Intent intent = new Intent(
-                        Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION
-                    );
+                    Intent intent = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
                     startActivity(intent);
                     return;
-
                 } catch (Exception ex) {
-
                     openAppSettings();
                     return;
                 }
             }
         }
 
-        // Android 6–10
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-
-            if (hasStoragePermission()) {
-                TxUtils.showCustomToast(this, "Storage already granted");
-                updatePermissionStatus();
-                return;
-            }
-
-            try {
-                requestPermissions(
-                    new String[]{
-                        Manifest.permission.READ_EXTERNAL_STORAGE,
-                        Manifest.permission.WRITE_EXTERNAL_STORAGE
-                    },
-                    101
-                );
-            } catch (Exception e) {
-                openAppSettings(); // TV fallback
-            }
-            return;
-        }
-
-        // Android 5 and below
-        TxUtils.showCustomToast(this, "Storage available by default");
+        requestRuntimeStoragePermissions();
     }
 
-    // OVERLAY
-    private void requestOverlay() {
+    private void requestRuntimeStoragePermissions() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && getTargetSdkVersion() >= Build.VERSION_CODES.TIRAMISU) {
+            requestPermissions(
+                new String[]{
+                    Manifest.permission.READ_MEDIA_IMAGES,
+                    Manifest.permission.READ_MEDIA_AUDIO,
+                    Manifest.permission.READ_MEDIA_VIDEO
+                },
+                101
+            );
+        } else {
+            requestPermissions(
+                new String[]{
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                },
+                101
+            );
+        }
+    }
 
+    /* ================= OVERLAY ================= */
+
+    private void requestOverlay() {
         if (hasOverlayPermission()) {
-            TxUtils.showCustomToast(this, "Overlay already granted");
+            TxUtils.showCustomToast(this, "Overlay permission already granted");
             updatePermissionStatus();
             return;
         }
 
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
-            TxUtils.showCustomToast(this, "Overlay permission is managed by the system on this Android version");
+        if (isTVDevice()) {
+            TxUtils.showCustomToast(this, "Overlay permission is system managed on TV / Fire TV");
+            updatePermissionStatus();
             return;
         }
 
@@ -189,7 +154,7 @@ public class SetupWizardActivity extends AppCompatActivity {
             TxUtils.showCustomToast(this, "Please allow 'Display over other apps'");
             return;
         } catch (Exception e1) {
-            // Failed. Likely an Android TV or custom ROM that doesn't support the specific package URI.
+            Log.w(LOG_TAG, "Package URI overlay intent failed", e1);
         }
 
         try {
@@ -198,7 +163,7 @@ public class SetupWizardActivity extends AppCompatActivity {
             TxUtils.showCustomToast(this, "Please find CTx Engine and allow 'Display over other apps'");
             return;
         } catch (Exception e2) {
-            // Failed. The device entirely lacks the dedicated overlay settings menu.
+            Log.w(LOG_TAG, "General overlay intent failed", e2);
         }
 
         try {
@@ -208,35 +173,21 @@ public class SetupWizardActivity extends AppCompatActivity {
             );
             startActivity(intent);
             TxUtils.showCustomToast(this, "Please enable 'Display over other apps' in Permissions/Advanced settings");
-            return;
         } catch (Exception e3) {
-            // Failed.
-        }
-
-        try {
-            Intent intent = new Intent(Settings.ACTION_SETTINGS);
-            startActivity(intent);
-            TxUtils.showCustomToast(this, "Please navigate to Apps -> Permissions and enable Overlay");
-        } catch (Exception e4) {
-            TxUtils.showCustomToast(this, "Overlay setting not available on this device");
+            openAppSettings();
         }
     }
 
+    /* ================= BATTERY ================= */
 
-    // BATTERY
     private boolean isBatteryOptimized() {
         try {
-            if (isAndroidTV()) {
-                return false;
-            }
-
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            if (isTVDevice()) {
                 return false;
             }
 
             PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
             return pm == null || !pm.isIgnoringBatteryOptimizations(getPackageName());
-
         } catch (Exception ignored) {
             return false;
         }
@@ -249,12 +200,6 @@ public class SetupWizardActivity extends AppCompatActivity {
             return;
         }
 
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
-            TxUtils.showCustomToast(this, "Not required on this Android version");
-            return;
-        }
-
-
         try {
             @SuppressLint("BatteryLife")
             Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
@@ -262,7 +207,7 @@ public class SetupWizardActivity extends AppCompatActivity {
             startActivity(intent);
             return;
         } catch (Exception e1) {
-            // Failed.
+            Log.w(LOG_TAG, "Battery request intent failed", e1);
         }
 
         try {
@@ -271,62 +216,41 @@ public class SetupWizardActivity extends AppCompatActivity {
             TxUtils.showCustomToast(this, "Please find CTx Engine and set to 'Don't Optimize' or 'Unrestricted'");
             return;
         } catch (Exception e2) {
-            // Failed.
+            Log.w(LOG_TAG, "Battery settings intent failed", e2);
         }
 
+        openAppSettings();
+    }
 
-        try {
-            Intent intent = new Intent(Intent.ACTION_POWER_USAGE_SUMMARY);
-            startActivity(intent);
-            TxUtils.showCustomToast(this, "Please find 'Energy' or 'Power' settings and unrestrict CTx Engine");
-            return;
-        } catch (Exception e3) {
-            try {
-                Intent intentSaver = new Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS);
-                startActivity(intentSaver);
-                TxUtils.showCustomToast(this, "Check 'Energy Saver' settings to unrestrict CTx Engine");
-                return;
-            } catch (Exception e3b) {
-                // Both TV Power fallbacks failed.
-            }
-        }
-
+    private void openAppSettings() {
         try {
             Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
             intent.setData(Uri.parse("package:" + getPackageName()));
             startActivity(intent);
-            TxUtils.showCustomToast(this, "Please check 'Battery' or 'Energy' settings in this menu and set to Unrestricted");
-            return;
-        } catch (Exception e4) {
-            // Failed.
+        } catch (Exception e) {
+            Log.e(LOG_TAG, "Failed to open app settings", e);
         }
-
-        try {
-            Intent intent = new Intent(Settings.ACTION_SETTINGS);
-            startActivity(intent);
-            TxUtils.showCustomToast(this, "Please navigate to Battery or Energy settings and remove restrictions");
-        } catch (Exception e5) {
-            TxUtils.showCustomToast(this, "Optimization settings not accessible on this device");
-        }
-    }
-
-
-    private void openAppSettings() {
-        Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
-        intent.setData(Uri.parse("package:" + getPackageName()));
-        startActivity(intent);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-
         updatePermissionStatus();
-
-//        if (step == 2 && Settings.canDrawOverlays(this)) {
-//            nextStep();
-//        }
     }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == 101) {
+            updatePermissionStatus();
+            if (hasStoragePermission()) {
+                TxUtils.showCustomToast(this, "Storage permission granted");
+                btnNext.requestFocus();
+            }
+        }
+    }
+
+    /* ================= NAVIGATION & UI ================= */
 
     private void nextStep() {
         if (step < totalSteps - 1) {
@@ -358,6 +282,19 @@ public class SetupWizardActivity extends AppCompatActivity {
         btnBack.setVisibility(step == 0 ? View.GONE : View.VISIBLE);
         btnNext.setText(step == totalSteps - 1 ? "Finish" : "Next");
         updateDots();
+        updatePermissionStatus();
+
+        if (isTVDevice()) {
+            if (step == 1 && btnGrantStorage != null && btnGrantStorage.getVisibility() == View.VISIBLE) {
+                btnGrantStorage.requestFocus();
+            } else if (step == 2 && btnGrantOverlay != null && btnGrantOverlay.getVisibility() == View.VISIBLE) {
+                btnGrantOverlay.requestFocus();
+            } else if (step == 3 && btnGrantBattery != null && btnGrantBattery.getVisibility() == View.VISIBLE) {
+                btnGrantBattery.requestFocus();
+            } else {
+                btnNext.requestFocus();
+            }
+        }
     }
 
     private void setupDots() {
@@ -389,29 +326,55 @@ public class SetupWizardActivity extends AppCompatActivity {
         finish();
     }
 
+    /* ================= PERMISSION HELPERS ================= */
+
     private boolean hasStoragePermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             if (Environment.isExternalStorageManager()) {
                 return true;
             }
-            if (isAndroidTV()) {
-                return checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
-                    == PackageManager.PERMISSION_GRANTED;
+            if (isTVDevice() || isLegacyStoragePossible()) {
+                return isLegacyStoragePermissionGranted();
             }
             return false;
-
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            return checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
-                == PackageManager.PERMISSION_GRANTED;
+        } else {
+            return isLegacyStoragePermissionGranted();
         }
-        return true;
+    }
+
+    private boolean isLegacyStoragePossible() {
+        return getTargetSdkVersion() < Build.VERSION_CODES.R;
+    }
+
+    private boolean isLegacyStoragePermissionGranted() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && getTargetSdkVersion() >= Build.VERSION_CODES.TIRAMISU) {
+            boolean hasImages = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED;
+            boolean hasAudio = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED;
+            boolean hasVideo = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED;
+            return hasImages || hasAudio || hasVideo || ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+        }
+
+        boolean readGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+        boolean writeGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+        return readGranted && writeGranted;
     }
 
     private boolean hasOverlayPermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            return Settings.canDrawOverlays(this);
+        if (isTVDevice()) {
+            return true;
         }
-        return true;
+        try {
+            return Settings.canDrawOverlays(this);
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    private int getTargetSdkVersion() {
+        if (getApplicationInfo() != null) {
+            return getApplicationInfo().targetSdkVersion;
+        }
+        return Build.VERSION_CODES.KITKAT;
     }
 
     private void setStatus(TextView tv, String text, int colorHex, int iconResId) {
@@ -422,81 +385,60 @@ public class SetupWizardActivity extends AppCompatActivity {
         tv.setTextColor(colorHex);
 
         Drawable icon = ContextCompat.getDrawable(this, iconResId);
-
         if (icon != null) {
             icon = DrawableCompat.wrap(icon.mutate());
             DrawableCompat.setTint(icon, colorHex);
-
             tv.setCompoundDrawablesWithIntrinsicBounds(icon, null, null, null);
-
             tv.setCompoundDrawablePadding(16);
         }
     }
 
-
     private void updatePermissionStatus() {
-        boolean isPreM = Build.VERSION.SDK_INT < Build.VERSION_CODES.M;
-        boolean isTV = isAndroidTV();
+        boolean isTV = isTVDevice();
 
-        //STORAGE
+        // STORAGE
         if (statusStorage != null && btnGrantStorage != null) {
-            if (isPreM) {
-                setStatus(statusStorage, "Granted (Default)", 0xFF4ADE80, R.drawable.tx_check_circle);
+            boolean granted = hasStoragePermission();
+            if (granted) {
+                setStatus(statusStorage, "Granted", 0xFF4ADE80, R.drawable.tx_check_circle);
                 btnGrantStorage.setVisibility(View.GONE);
             } else {
-                boolean granted = hasStoragePermission();
-                if (granted) {
-                    setStatus(statusStorage, "Granted", 0xFF4ADE80, R.drawable.tx_check_circle);
-                    btnGrantStorage.setVisibility(View.GONE);
-                } else {
-                    setStatus(statusStorage, "Not Granted", 0xFFF87171, R.drawable.tx_error_outline);
-                    btnGrantStorage.setVisibility(View.VISIBLE);
-                }
+                setStatus(statusStorage, "Not Granted", 0xFFF87171, R.drawable.tx_error_outline);
+                btnGrantStorage.setVisibility(View.VISIBLE);
             }
         }
 
-        //OVERLAY
+        // OVERLAY
         if (statusOverlay != null && btnGrantOverlay != null) {
-            if (isPreM) {
-                setStatus(statusOverlay, "Granted (System Managed)", 0xFF4ADE80, R.drawable.tx_check_circle);
+            boolean granted = hasOverlayPermission();
+            if (isTV) {
+                setStatus(statusOverlay, "Managed by System (TV / Fire TV)", 0xFF4ADE80, R.drawable.tx_check_circle);
+                btnGrantOverlay.setVisibility(View.GONE);
+            } else if (granted) {
+                setStatus(statusOverlay, "Granted", 0xFF4ADE80, R.drawable.tx_check_circle);
                 btnGrantOverlay.setVisibility(View.GONE);
             } else {
-                boolean granted = hasOverlayPermission();
-                if (!granted && isTV) {
-                    setStatus(statusOverlay, "Check App Settings", 0xFFFBBF24, R.drawable.tx_warning_amber);
-                } else if (granted) {
-                    setStatus(statusOverlay, "Granted", 0xFF4ADE80, R.drawable.tx_check_circle);
-                } else {
-                    setStatus(statusOverlay, "Not Granted", 0xFFF87171, R.drawable.tx_error_outline);
-                }
-                btnGrantOverlay.setVisibility(granted ? View.GONE : View.VISIBLE);
+                setStatus(statusOverlay, "Not Granted", 0xFFF87171, R.drawable.tx_error_outline);
+                btnGrantOverlay.setVisibility(View.VISIBLE);
             }
         }
 
-        //BATTERY
+        // BATTERY
         if (statusBattery != null && btnGrantBattery != null) {
-            if (isPreM) {
-                setStatus(statusBattery, "Not Applicable (Android 5)", 0xFF4ADE80, R.drawable.tx_check_circle);
+            boolean isIgnoring = !isBatteryOptimized();
+            String typeLabel = isTV ? "Energy" : "Battery";
+
+            if (isIgnoring || isTV) {
+                setStatus(statusBattery, typeLabel + " Unrestricted (Default)", 0xFF4ADE80, R.drawable.tx_check_circle);
                 btnGrantBattery.setVisibility(View.GONE);
             } else {
-                boolean isIgnoring = !isBatteryOptimized();
-                String typeLabel = isTV ? "Energy" : "Battery";
-
-                if (isIgnoring) {
-                    setStatus(statusBattery, typeLabel + " Unrestricted", 0xFF4ADE80, R.drawable.tx_check_circle);
-                } else {
-                    if (isTV) {
-                        setStatus(statusBattery, typeLabel + " Restricted", 0xFFFBBF24, R.drawable.tx_warning_amber);
-                    } else {
-                        setStatus(statusBattery, typeLabel + " Optimized", 0xFFF87171, R.drawable.tx_error_outline);
-                    }
-                }
-                btnGrantBattery.setVisibility(isIgnoring ? View.GONE : View.VISIBLE);
+                setStatus(statusBattery, typeLabel + " Optimized", 0xFFF87171, R.drawable.tx_error_outline);
+                btnGrantBattery.setVisibility(View.VISIBLE);
             }
         }
     }
 
-    private boolean isAndroidTV() {
-        return getPackageManager().hasSystemFeature(PackageManager.FEATURE_LEANBACK);
+    private boolean isTVDevice() {
+        return TxUtils.isTVDevice(this);
     }
 }

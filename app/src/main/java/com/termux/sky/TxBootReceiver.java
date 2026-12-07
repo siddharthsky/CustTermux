@@ -25,7 +25,9 @@ public class TxBootReceiver extends BroadcastReceiver {
     public void onReceive(Context context, Intent intent) {
 
         if (intent == null || intent.getAction() == null) return;
-        if (!Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) return;
+        String action = intent.getAction();
+        if (!Intent.ACTION_BOOT_COMPLETED.equals(action) &&
+            !"android.intent.action.QUICKBOOT_POWERON".equals(action)) return;
 
         String mode = SkySharedPref.getAutoStartMode(context);
 
@@ -58,35 +60,55 @@ public class TxBootReceiver extends BroadcastReceiver {
     private void startTermuxService(Context context, boolean background, boolean autoStart,
                                     boolean boot_start_app, String pkg, String cls) {
 
-        Toast.makeText(context, "[CTx] Running in background.", Toast.LENGTH_LONG).show();
+        try {
+            Toast.makeText(context, "[CTx] Running in background.", Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            Log.w("BootReceiver", "Could not show background toast: " + e.getMessage());
+        }
+
+        String packageName = context.getPackageName();
 
         Intent serviceIntent = new Intent();
-        serviceIntent.setClassName("com.termux", "com.termux.app.RunCommandService");
+        serviceIntent.setClassName(packageName, "com.termux.app.RunCommandService");
         serviceIntent.setAction("com.termux.RUN_COMMAND");
 
-        serviceIntent.putExtra("com.termux.RUN_COMMAND_PATH",
-            "/data/data/com.termux/files/home/.skyutilz.sh");
+        File homeDir = new File(context.getFilesDir(), "home");
+        File scriptFile = new File(homeDir, ".skyutilz.sh");
+
+        serviceIntent.putExtra("com.termux.RUN_COMMAND_PATH", scriptFile.getAbsolutePath());
 
         serviceIntent.putExtra("com.termux.RUN_COMMAND_ARGUMENTS",
             new String[]{"--run", "boot"});
 
-        serviceIntent.putExtra("com.termux.RUN_COMMAND_WORKDIR",
-            "/data/data/com.termux/files/home");
+        serviceIntent.putExtra("com.termux.RUN_COMMAND_WORKDIR", homeDir.getAbsolutePath());
 
         serviceIntent.putExtra("com.termux.RUN_COMMAND_BACKGROUND", background);
         serviceIntent.putExtra("com.termux.RUN_COMMAND_SESSION_ACTION", "1");
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.startForegroundService(serviceIntent);
-        } else {
-            context.startService(serviceIntent);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(serviceIntent);
+            } else {
+                context.startService(serviceIntent);
+            }
+        } catch (Exception e) {
+            Log.e("BootReceiver", "Failed startForegroundService from boot receiver, attempting startService fallback", e);
+            try {
+                context.startService(serviceIntent);
+            } catch (Exception ex) {
+                Log.e("BootReceiver", "Failed startService fallback", ex);
+            }
         }
 
         Handler handler = new Handler(Looper.getMainLooper());
 
         if (background && autoStart) {
             handler.postDelayed(() -> {
-                TxUtils.checkPluginAndStartService(context, 8180, false, TxVerify.isPremium(context));
+                try {
+                    TxUtils.checkPluginAndStartService(context, 8180, false, TxVerify.isPremium(context));
+                } catch (Exception e) {
+                    Log.e("BootReceiver", "Error checking plugin and starting service", e);
+                }
             }, 5000);
         }
 
@@ -95,7 +117,6 @@ public class TxBootReceiver extends BroadcastReceiver {
             return;
         }
 
-        File homeDir = new File(context.getFilesDir(), "home");
         File launchFile = new File(homeDir, ".launch");
 
         final int[] attempt = {0};
@@ -140,17 +161,25 @@ public class TxBootReceiver extends BroadcastReceiver {
     }
 
     private void startTermuxActivity2(Context context) {
-        Intent activityIntent = new Intent();
-        activityIntent.setClassName("com.termux", "com.termux.app.TermuxActivity");
-        activityIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        context.startActivity(activityIntent);
+        try {
+            Intent activityIntent = new Intent();
+            activityIntent.setClassName(context.getPackageName(), "com.termux.app.TermuxActivity");
+            activityIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(activityIntent);
+        } catch (Exception e) {
+            Log.e("BootReceiver", "Failed to start TermuxActivity: " + e.getMessage());
+        }
     }
 
     private void startTermuxActivity(Context context) {
-        Intent activityIntent = new Intent();
-        activityIntent.setClassName("com.termux", "com.termux.sky.hanaplayer.HanaPlayerActivity");
-        activityIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        context.startActivity(activityIntent);
+        try {
+            Intent activityIntent = new Intent();
+            activityIntent.setClassName(context.getPackageName(), "com.termux.sky.hanaplayer.HanaPlayerActivity");
+            activityIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(activityIntent);
+        } catch (Exception e) {
+            Log.e("BootReceiver", "Failed to start HanaPlayerActivity: " + e.getMessage());
+        }
     }
 
 }

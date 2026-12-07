@@ -22,6 +22,7 @@ import android.widget.TextView;
 
 import com.bumptech.glide.Glide;
 import com.termux.R;
+import com.termux.sky.TxUtils;
 import com.termux.sky.hanaplayer.EpgManager;
 
 import java.text.SimpleDateFormat;
@@ -53,13 +54,13 @@ public class ChannelBannerManager {
         boolean isTv = uiModeManager != null
             && uiModeManager.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION;
 
-        
-        int padH = dp(isTv ? 40 : 18);
-        int padTop = dp(isTv ? 36 : 26);
-        int padBottom = dp(isTv ? 28 : 16);
-        int logoSize = dp(isTv ? 72 : 52);
 
-        
+        int padH = dp(isTv ? 20 : 12);
+        int padTop = dp(isTv ? 14 : 8);
+        int padBottom = dp(isTv ? 12 : 8);
+        int logoSize = dp(isTv ? 64 : 46);
+
+
         bannerBar = new LinearLayout(context);
         bannerBar.setOrientation(LinearLayout.HORIZONTAL);
         bannerBar.setGravity(Gravity.CENTER_VERTICAL);
@@ -69,14 +70,14 @@ public class ChannelBannerManager {
         GradientDrawable gradientBg = new GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
             new int[]{
-                Color.TRANSPARENT,
+                Color.parseColor("#F50A0E17"),
                 Color.parseColor("#CC0A0E17"),
-                Color.parseColor("#F50A0E17")
+                Color.TRANSPARENT
             }
         );
         bannerBar.setBackground(gradientBg);
 
-        
+
         FrameLayout logoBox = new FrameLayout(context);
         GradientDrawable logoBg = new GradientDrawable();
         logoBg.setShape(GradientDrawable.RECTANGLE);
@@ -92,7 +93,7 @@ public class ChannelBannerManager {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         LinearLayout.LayoutParams logoParams = new LinearLayout.LayoutParams(logoSize, logoSize);
-        logoParams.rightMargin = dp(isTv ? 20 : 14);
+        logoParams.rightMargin = dp(isTv ? 14 : 10);
         bannerBar.addView(logoBox, logoParams);
 
 
@@ -101,9 +102,9 @@ public class ChannelBannerManager {
         centerCol.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams centerParams = new LinearLayout.LayoutParams(
             0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f);
-        centerParams.rightMargin = dp(16);
+        centerParams.rightMargin = dp(12);
 
-        
+
         LinearLayout titleRow = new LinearLayout(context);
         titleRow.setOrientation(LinearLayout.HORIZONTAL);
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -137,12 +138,12 @@ public class ChannelBannerManager {
 
         centerCol.addView(titleRow);
 
-        
+
         epgContainer = new LinearLayout(context);
         epgContainer.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams epgContParams = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        epgContParams.topMargin = dp(4);
+        epgContParams.topMargin = dp(2);
         epgContainer.setVisibility(View.GONE);
 
         epgTitleView = new TextView(context);
@@ -157,13 +158,13 @@ public class ChannelBannerManager {
         epgProgressBar.setProgressTintList(android.content.res.ColorStateList.valueOf(Color.parseColor("#FFD700")));
         epgProgressBar.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.parseColor("#40FFFFFF")));
         LinearLayout.LayoutParams pbParams = new LinearLayout.LayoutParams(dp(isTv ? 260 : 180), dp(4));
-        pbParams.topMargin = dp(4);
+        pbParams.topMargin = dp(3);
         epgContainer.addView(epgProgressBar, pbParams);
 
         centerCol.addView(epgContainer, epgContParams);
         bannerBar.addView(centerCol, centerParams);
 
-        
+
         LinearLayout timeCol = new LinearLayout(context);
         timeCol.setOrientation(LinearLayout.VERTICAL);
         timeCol.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
@@ -185,10 +186,10 @@ public class ChannelBannerManager {
 
         bannerBar.addView(timeCol);
 
-        
+
         FrameLayout.LayoutParams barParams = new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        barParams.gravity = Gravity.BOTTOM;
+        barParams.gravity = Gravity.TOP;
         root.addView(bannerBar, barParams);
 
         hideRunnable = this::hide;
@@ -213,12 +214,16 @@ public class ChannelBannerManager {
 
         updateEpgInfo(channelName);
 
-        if (logoUrl != null && !logoUrl.trim().isEmpty()) {
-            Glide.with(context)
-                .load(logoUrl)
-                .placeholder(R.drawable.tx_broken_image)
-                .error(R.drawable.tx_broken_image)
-                .into(logoView);
+        if (logoUrl != null && !logoUrl.trim().isEmpty() && TxUtils.isValidContextForGlide(context)) {
+            try {
+                Glide.with(context)
+                    .load(logoUrl)
+                    .placeholder(R.drawable.tx_broken_image)
+                    .error(R.drawable.tx_broken_image)
+                    .into(logoView);
+            } catch (Exception e) {
+                logoView.setImageResource(R.drawable.tx_broken_image);
+            }
         } else {
             logoView.setImageResource(R.drawable.tx_broken_image);
         }
@@ -226,7 +231,7 @@ public class ChannelBannerManager {
         if (bannerBar.getVisibility() != View.VISIBLE) {
             bannerBar.setVisibility(View.VISIBLE);
             bannerBar.setAlpha(0f);
-            bannerBar.setTranslationY(dp(24));
+            bannerBar.setTranslationY(-dp(16));
             bannerBar.animate()
                 .alpha(1f)
                 .translationY(0f)
@@ -242,17 +247,19 @@ public class ChannelBannerManager {
 
     @SuppressLint("SetTextI18n")
     private void updateEpgInfo(String channelName) {
-        String channelId = null;
+        ChannelModel currentChannel = null;
         if (PlaylistManager.currentList != null
             && PlaylistManager.currentIndex >= 0
             && PlaylistManager.currentIndex < PlaylistManager.currentList.size()) {
             ChannelModel current = PlaylistManager.currentList.get(PlaylistManager.currentIndex);
             if (current != null && (channelName == null || channelName.equals(current.name))) {
-                channelId = current.id;
+                currentChannel = current;
             }
         }
 
-        EpgManager.EpgProgramItem live = EpgManager.getCurrentProgram(context, channelId, channelName);
+        EpgManager.EpgProgramItem live = (currentChannel != null)
+            ? EpgManager.getCurrentProgram(context, currentChannel)
+            : EpgManager.getCurrentProgram(context, null, channelName);
         if (live != null) {
             String startStr = epgTimeFormat.format(new Date(live.startMs));
             String endStr = epgTimeFormat.format(new Date(live.endMs));
@@ -273,7 +280,7 @@ public class ChannelBannerManager {
         if (bannerBar.getVisibility() == View.VISIBLE) {
             bannerBar.animate()
                 .alpha(0f)
-                .translationY(dp(18))
+                .translationY(-dp(12))
                 .setDuration(200)
                 .withEndAction(() -> bannerBar.setVisibility(View.GONE))
                 .start();

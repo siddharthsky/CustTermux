@@ -1,6 +1,7 @@
 package com.termux.sky.hanaplayer;
 
 import android.annotation.SuppressLint;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -31,6 +32,7 @@ import androidx.recyclerview.widget.RecyclerView;
 import com.bumptech.glide.Glide;
 import com.google.gson.Gson;
 import com.termux.R;
+import com.termux.sky.TxUtils;
 import com.termux.sky.play_master.ExoPlayerActivityDRM;
 
 import java.io.BufferedReader;
@@ -83,7 +85,11 @@ public class CatchupActivity extends AppCompatActivity {
         header.setGravity(Gravity.CENTER_VERTICAL);
 
         ImageView logo = new ImageView(this);
-        Glide.with(this).load(channelLogo).placeholder(R.drawable.tx_broken_image).into(logo);
+        if (TxUtils.isValidContextForGlide(this)) {
+            try {
+                Glide.with(this).load(channelLogo).placeholder(R.drawable.tx_broken_image).into(logo);
+            } catch (Exception ignored) {}
+        }
         header.addView(logo, new LinearLayout.LayoutParams((int) (48 * density), (int) (48 * density)));
 
         TextView title = new TextView(this);
@@ -363,14 +369,15 @@ public class CatchupActivity extends AppCompatActivity {
                             .putExtra("url", absolutePlayUrl)
                             .putExtra("name", "[Catchup] " + program.showname)
                             .putExtra("logo_url", channelLogo)
+                            .putExtra("is_catchup", true)
                             .putExtra("plugin_port", pluginPort);
 
                         
+                        String playlistLicense = getIntent().getStringExtra("license_key");
                         if (finalLicense != null && !finalLicense.isEmpty()) {
                             intent.putExtra("license_key", finalLicense);
-                        } else {
-                            String fallbackLicenseUrl = "http://localhost:" + pluginPort + "//live/key/" + channelId;
-                            intent.putExtra("license_key", fallbackLicenseUrl);
+                        } else if (playlistLicense != null && !playlistLicense.isEmpty()) {
+                            intent.putExtra("license_key", playlistLicense);
                         }
 
                         String userAgent = getIntent().getStringExtra("user_agent");
@@ -392,7 +399,31 @@ public class CatchupActivity extends AppCompatActivity {
 
     @NonNull
     private String getString(EpgProgram program) throws IOException {
-        String videoUrl = "http://localhost:" + pluginPort + "/catchup/render/" + channelId + "?start=" + program.startEpoch + "&end=" + program.endEpoch + "&srno=" + program.srno;
+        String catchupSource = getIntent().getStringExtra("catchup_source");
+        String videoUrl = null;
+        if (catchupSource != null && !catchupSource.trim().isEmpty()) {
+            long startUtcSec = program.startEpoch < 100000000000L ? program.startEpoch : program.startEpoch / 1000L;
+            long endUtcSec = program.endEpoch < 100000000000L ? program.endEpoch : program.endEpoch / 1000L;
+            long durationSec = Math.max(0L, endUtcSec - startUtcSec);
+            videoUrl = catchupSource.trim()
+                .replace("${utc}", String.valueOf(startUtcSec))
+                .replace("{utc}", String.valueOf(startUtcSec))
+                .replace("${start}", String.valueOf(startUtcSec))
+                .replace("{start}", String.valueOf(startUtcSec))
+                .replace("${utcend}", String.valueOf(endUtcSec))
+                .replace("{utcend}", String.valueOf(endUtcSec))
+                .replace("${end-utc}", String.valueOf(endUtcSec))
+                .replace("{end-utc}", String.valueOf(endUtcSec))
+                .replace("${end}", String.valueOf(endUtcSec))
+                .replace("{end}", String.valueOf(endUtcSec))
+                .replace("${duration}", String.valueOf(durationSec))
+                .replace("{duration}", String.valueOf(durationSec))
+                .replace("${offset}", String.valueOf(durationSec))
+                .replace("{offset}", String.valueOf(durationSec));
+        }
+        if (videoUrl == null || videoUrl.isEmpty()) {
+            throw new IOException("No catchup_source URL template found");
+        }
         HttpURLConnection connection = (HttpURLConnection) new URL(videoUrl).openConnection();
         connection.setConnectTimeout(5000);
         connection.setReadTimeout(5000);
@@ -416,14 +447,12 @@ public class CatchupActivity extends AppCompatActivity {
             .putExtra("logo_url", channelLogo)
             .putExtra("plugin_port", pluginPort);
 
-        
         String license = getIntent().getStringExtra("license_key");
 
-        
         if (license != null && !license.isEmpty()) {
             intent.putExtra("license_key", license);
         } else {
-            String fallbackLicenseUrl = "http://localhost:" + pluginPort + "//live/key/" + channelId;
+            String fallbackLicenseUrl = "http://localhost:" + pluginPort + "/live/key/" + channelId;
             intent.putExtra("license_key", fallbackLicenseUrl);
         }
 
@@ -582,10 +611,15 @@ public class CatchupActivity extends AppCompatActivity {
 
             if (program.episodePoster != null && !program.episodePoster.isEmpty()) {
                 String imgUrl = "http://localhost:" + pluginPort + "/jtvposter/" + program.episodePoster;
-                Glide.with(holder.itemView.getContext())
-                    .load(imgUrl)
-                    .placeholder(R.drawable.tx_broken_image)
-                    .into(holder.poster);
+                Context context = holder.itemView.getContext();
+                if (TxUtils.isValidContextForGlide(context)) {
+                    try {
+                        Glide.with(context)
+                            .load(imgUrl)
+                            .placeholder(R.drawable.tx_broken_image)
+                            .into(holder.poster);
+                    } catch (Exception ignored) {}
+                }
             } else {
                 holder.poster.setImageResource(R.drawable.tx_play_exo);
                 holder.poster.setScaleType(ImageView.ScaleType.CENTER_INSIDE);

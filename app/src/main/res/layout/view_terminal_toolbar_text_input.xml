@@ -10,6 +10,8 @@
     android:importantForAutofill="no"
     android:textColor="@android:color/white"
     android:textColorHighlight="@android:color/darker_gray"
+    android:background="@drawable/golden_focus_selector"
+    android:focusable="true"
     android:paddingTop="0dp"
     android:textCursorDrawable="@null"
     android:paddingBottom="0dp"
