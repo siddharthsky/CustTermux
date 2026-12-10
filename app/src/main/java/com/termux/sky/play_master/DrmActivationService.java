@@ -14,6 +14,7 @@ import android.os.Looper;
 import android.util.Log;
 import android.widget.Toast;
 
+import android.net.Uri;
 import androidx.annotation.Nullable;
 import androidx.annotation.OptIn;
 import androidx.media3.common.C;
@@ -25,6 +26,13 @@ import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.dash.DashMediaSource;
+import androidx.media3.exoplayer.drm.DefaultDrmSessionManager;
+import androidx.media3.exoplayer.drm.FrameworkMediaDrm;
+import androidx.media3.exoplayer.drm.HttpMediaDrmCallback;
+import androidx.media3.exoplayer.drm.UnsupportedDrmException;
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.exoplayer.source.MediaSource;
+import androidx.media3.exoplayer.source.ProgressiveMediaSource;
 import androidx.media3.exoplayer.util.EventLogger;
 
 import com.termux.sky.plugin_parser.ChannelModel;
@@ -53,7 +61,7 @@ public class DrmActivationService extends Service {
     private int targetPort = 8180;
     private String targetPlaylistUrl = "";
 
-    
+
     private interface PlaybackCallback {
         void onSuccess();
         void onError(String reason);
@@ -121,22 +129,21 @@ public class DrmActivationService extends Service {
 
         if (dashManifestUrl.isEmpty() || clearKeyLicenseUrl.isEmpty()) {
             Log.e(TAG, "Phase 1: Existing URLs missing. Moving to Phase 2 directly.");
-            phase2FetchNewData(true); 
+            phase2FetchNewData(true);
         } else {
             Log.d(TAG, "Phase 1: Found existing URLs. Attempting activation...");
 
             startPlaybackSequence(dashManifestUrl, clearKeyLicenseUrl, licenseType, userAgent, cookie, origin, referer, false, new PlaybackCallback() {
                 @Override
                 public void onSuccess() {
-                    Log.d(TAG, "Phase 1 Success: Server activated. Fetching new data silently to update cache.");
-                    
-                    phase2FetchNewData(false);
+                    Log.d(TAG, "Phase 1 Success: Channel played successfully for 15s. Skipping Phase 2.");
+                    stopSelf();
                 }
 
                 @Override
                 public void onError(String reason) {
                     Log.w(TAG, "Phase 1 Failed (" + reason + "). Falling back to Phase 2 to fetch new URLs.");
-                    
+
                     phase2FetchNewData(true);
                 }
             });
@@ -155,7 +162,7 @@ public class DrmActivationService extends Service {
                 if (content != null && !content.isEmpty()) {
                     List<ChannelModel> channels = M3UParser.parse(content);
                     if (!channels.isEmpty()) {
-                        
+
                         if (M3UParser.existsInPrefs(DrmActivationService.this, portStr)) {
                             List<ChannelModel> existingChannels = M3UParser.getFromPrefs(DrmActivationService.this, portStr);
                             Set<String> favoriteUrls = new HashSet<>();
@@ -222,26 +229,90 @@ public class DrmActivationService extends Service {
         }
     }
 
+    private static final int FORMAT_AUTO = -1;
+    private static final int FORMAT_DASH = 0;
+    private static final int FORMAT_HLS = 1;
+    private static final int FORMAT_PROGRESSIVE = 2;
+
+    private int detectInitialFormat(String videoUrl, String licenseUrl) {
+        if (licenseUrl != null && !licenseUrl.trim().isEmpty()) {
+            return FORMAT_DASH;
+        }
+        if (videoUrl != null) {
+            String lower = videoUrl.toLowerCase();
+            if (lower.contains(".mpd")) return FORMAT_DASH;
+            if (lower.contains(".m3u8") || lower.contains("index.php") || lower.contains("stream.php")) {
+                return FORMAT_HLS;
+            }
+            if (lower.contains(".mp4") || lower.contains(".mkv") || lower.contains(".ts")) {
+                return FORMAT_PROGRESSIVE;
+            }
+        }
+        return FORMAT_AUTO;
+    }
+
+    private boolean isWidevineUrlOrType(String licenseUrl, String licenseType) {
+        if (licenseUrl == null || licenseUrl.isEmpty()) return false;
+        if (licenseUrl.toLowerCase().contains("clearkey")) return false;
+        return licenseUrl.toLowerCase().contains("widevine")
+            || licenseUrl.toLowerCase().contains("wv")
+            || licenseUrl.toLowerCase().contains("/key/")
+            || licenseUrl.toLowerCase().contains("/license/")
+            || licenseUrl.toLowerCase().contains("_key")
+            || licenseUrl.toLowerCase().contains("allowip")
+            || (licenseType != null && licenseType.toLowerCase().contains("widevine"));
+    }
+
     private void startPlaybackSequence(String dashManifestUrl, String clearKeyLicenseUrl, String licenseType, String userAgent, String cookie, String origin, String referer, boolean isLastTry, PlaybackCallback callback) {
+        SharedPreferences prefs = getSharedPreferences("port_" + targetPort, Context.MODE_PRIVATE);
+        int savedFormat = prefs.getInt("ch_0_working_format", -999);
+        boolean hasSavedWidevine = prefs.contains("ch_0_working_is_widevine");
+
+        int initialFormat;
+        boolean initialIsWidevine;
+        boolean isUsingSavedConfig = false;
+
+        if (savedFormat != -999 && hasSavedWidevine) {
+            initialFormat = savedFormat;
+            initialIsWidevine = prefs.getBoolean("ch_0_working_is_widevine", false);
+            isUsingSavedConfig = true;
+            Log.d(TAG, "Loaded saved working configuration: format=" + initialFormat + ", isWidevine=" + initialIsWidevine);
+        } else {
+            initialFormat = detectInitialFormat(dashManifestUrl, clearKeyLicenseUrl);
+            initialIsWidevine = isWidevineUrlOrType(clearKeyLicenseUrl, licenseType);
+            Log.d(TAG, "No saved config found. Using auto-detected config: format=" + initialFormat + ", isWidevine=" + initialIsWidevine);
+        }
+
+        startPlaybackInternal(dashManifestUrl, clearKeyLicenseUrl, licenseType, userAgent, cookie, origin, referer, isLastTry, initialFormat, initialIsWidevine, 0, isUsingSavedConfig, callback);
+    }
+
+    private void startPlaybackInternal(String dashManifestUrl, String clearKeyLicenseUrl, String licenseType, String userAgent, String cookie, String origin, String referer, boolean isLastTry, int formatTrackIndex, boolean isWidevine, int attemptCount, boolean isUsingSavedConfig, PlaybackCallback callback) {
+        Log.d(TAG, "--- DRM Activation Details (Format Index: " + formatTrackIndex + ", Widevine: " + isWidevine + ", Attempt " + attemptCount + ", SavedConfig: " + isUsingSavedConfig + ") ---");
+        Log.d(TAG, "URL: " + dashManifestUrl);
+        Log.d(TAG, "LIC: " + clearKeyLicenseUrl);
+        Log.d(TAG, "-----------------------------------------------------------------------------------------");
+
         releasePlayer();
 
         player = new ExoPlayer.Builder(this).build();
         player.setVolume(0f);
         player.addAnalyticsListener(new EventLogger(null, TAG + "_EVENT"));
 
-        
         Runnable[] fireOnceHelper = new Runnable[1];
+
+        // 30s timeout for saved configuration to allow Widevine DRM license acquisition & manifest download, 15s for fallback/unsaved attempts
+        long timeoutMs = (attemptCount == 0 && isUsingSavedConfig) ? 30000L : 15000L;
 
         Runnable failsafeRunnable = () -> {
             if (fireOnceHelper[0] != null) fireOnceHelper[0].run();
-            callback.onError("Timeout - Server did not respond within 10s");
+            handlePlaybackFailure(dashManifestUrl, clearKeyLicenseUrl, licenseType, userAgent, cookie, origin, referer, isLastTry, formatTrackIndex, isWidevine, attemptCount, false, "Timeout within " + (timeoutMs / 1000) + "s", callback);
         };
-        mainHandler.postDelayed(failsafeRunnable, 10000);
+        mainHandler.postDelayed(failsafeRunnable, timeoutMs);
 
         fireOnceHelper[0] = () -> {
             mainHandler.removeCallbacks(failsafeRunnable);
             releasePlayer();
-            fireOnceHelper[0] = null; 
+            fireOnceHelper[0] = null;
         };
 
         player.addListener(new Player.Listener() {
@@ -251,84 +322,174 @@ public class DrmActivationService extends Service {
             public void onPlaybackStateChanged(int state) {
                 if (state == Player.STATE_READY && !isSuccessTriggered) {
                     isSuccessTriggered = true;
-                    Log.d(TAG, "Playback is READY. Keeping alive for 500ms constraint...");
+                    Log.d(TAG, "Playback is READY (Format: " + formatTrackIndex + ", Widevine: " + isWidevine + "). Skipping Phase 2 immediately.");
+
+                    SharedPreferences prefs = getSharedPreferences("port_" + targetPort, Context.MODE_PRIVATE);
+                    prefs.edit()
+                        .putInt("ch_0_working_format", formatTrackIndex)
+                        .putBoolean("ch_0_working_is_widevine", isWidevine)
+                        .apply();
+                    Log.d(TAG, "Saved working configuration: format=" + formatTrackIndex + ", isWidevine=" + isWidevine);
 
                     mainHandler.removeCallbacks(failsafeRunnable);
 
-                    mainHandler.postDelayed(() -> {
-                        if (fireOnceHelper[0] != null) {
-                            fireOnceHelper[0].run();
+                    if (fireOnceHelper[0] != null) {
+                        fireOnceHelper[0].run();
 
-                            if (isLastTry) {
-                                Toast.makeText(getApplicationContext(), "DRM Activation Successful!", Toast.LENGTH_SHORT).show();
-                            }
-                            callback.onSuccess();
+                        if (isLastTry) {
+                            Toast.makeText(getApplicationContext(), "DRM Activation Successful!", Toast.LENGTH_SHORT).show();
                         }
-                    }, 500);
+                        callback.onSuccess();
+                    }
                 }
             }
 
             @Override
             public void onPlayerError(PlaybackException error) {
-                Log.e(TAG, "Player Error during sequence", error);
+                Log.e(TAG, "Player Error during attempt " + attemptCount + " (Format: " + formatTrackIndex + ", Widevine: " + isWidevine + ")", error);
+
                 if (fireOnceHelper[0] != null) {
                     fireOnceHelper[0].run();
-                    callback.onError(error.getMessage());
+                    boolean isDrmErr = error.errorCode == PlaybackException.ERROR_CODE_DRM_SCHEME_UNSUPPORTED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_DRM_PROVISIONING_FAILED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_DRM_LICENSE_ACQUISITION_FAILED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_DRM_SYSTEM_ERROR ||
+                        error.getCause() instanceof androidx.media3.exoplayer.drm.DrmSession.DrmSessionException;
+
+                    handlePlaybackFailure(dashManifestUrl, clearKeyLicenseUrl, licenseType, userAgent, cookie, origin, referer, isLastTry, formatTrackIndex, isWidevine, attemptCount, isDrmErr, error.getMessage(), callback);
                 }
             }
         });
 
         try {
-            boolean isWidevine = clearKeyLicenseUrl.toLowerCase().contains("widevine")
-                || clearKeyLicenseUrl.toLowerCase().contains("wv")
-                || clearKeyLicenseUrl.toLowerCase().contains("/key/")
-                || clearKeyLicenseUrl.toLowerCase().contains("/license/")
-                || clearKeyLicenseUrl.toLowerCase().contains("_key")
-                || clearKeyLicenseUrl.toLowerCase().contains("allowip")
-                || (licenseType != null && licenseType.toLowerCase().contains("widevine"));
-
-            if (clearKeyLicenseUrl.toLowerCase().contains("clearkey")) {
-                isWidevine = false;
-            }
-
-            java.util.UUID drmUuid = isWidevine ? C.WIDEVINE_UUID : C.CLEARKEY_UUID;
-
             Map<String, String> headers = new HashMap<>();
-            String finalUserAgent = (userAgent != null && !userAgent.isEmpty()) ? userAgent : "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36";
+            String finalUserAgent = (userAgent != null && !userAgent.isEmpty()) ? userAgent : "Dalvik/2.1.0 (Linux; Android 13)";
             headers.put("User-Agent", finalUserAgent);
+            headers.put("Accept", "*/*");
+            headers.put("Connection", "keep-alive");
+
             if (origin != null && !origin.isEmpty()) headers.put("Origin", origin);
             if (referer != null && !referer.isEmpty()) headers.put("Referer", referer);
             if (cookie != null && !cookie.isEmpty()) headers.put("Cookie", cookie);
 
-            MediaItem.DrmConfiguration drmConfig = new MediaItem.DrmConfiguration.Builder(drmUuid)
-                .setLicenseUri(clearKeyLicenseUrl)
-                .setLicenseRequestHeaders(headers)
-                .setMultiSession(true)
-                .build();
-
-            MediaItem mediaItem = new MediaItem.Builder()
-                .setUri(dashManifestUrl)
-                .setMimeType(MimeTypes.APPLICATION_MPD)
-                .setDrmConfiguration(drmConfig)
-                .build();
-
             DefaultHttpDataSource.Factory dataSourceFactory = new DefaultHttpDataSource.Factory()
                 .setUserAgent(finalUserAgent)
+                .setConnectTimeoutMs(15000)
+                .setReadTimeoutMs(15000)
                 .setAllowCrossProtocolRedirects(true)
                 .setDefaultRequestProperties(headers);
 
-            DashMediaSource mediaSource = new DashMediaSource.Factory(dataSourceFactory)
-                .createMediaSource(mediaItem);
+            MediaItem.Builder mediaItemBuilder = new MediaItem.Builder().setUri(Uri.parse(dashManifestUrl));
+            MediaSource mediaSource;
+
+            DefaultMediaSourceFactory mediaSourceFactory =
+                new DefaultMediaSourceFactory(this)
+                    .setDataSourceFactory(dataSourceFactory);
+
+            if (clearKeyLicenseUrl != null && !clearKeyLicenseUrl.isEmpty()) {
+                if (isWidevine) {
+                    HttpMediaDrmCallback drmCallback = new HttpMediaDrmCallback(
+                        clearKeyLicenseUrl,
+                        new DefaultHttpDataSource.Factory()
+                            .setConnectTimeoutMs(15000)
+                            .setReadTimeoutMs(15000)
+                            .setDefaultRequestProperties(headers)
+                    );
+
+                    DefaultDrmSessionManager drmSessionManager = new DefaultDrmSessionManager.Builder()
+                        .setMultiSession(true)
+                        .setUuidAndExoMediaDrmProvider(C.WIDEVINE_UUID, uuid -> {
+                            try {
+                                FrameworkMediaDrm drm = FrameworkMediaDrm.newInstance(uuid);
+                                drm.setPropertyString("securityLevel", "L3");
+                                return drm;
+                            } catch (UnsupportedDrmException e) {
+                                throw new IllegalStateException(e);
+                            }
+                        })
+                        .build(drmCallback);
+
+                    mediaSourceFactory.setDrmSessionManagerProvider(mediaItem -> drmSessionManager);
+                    mediaItemBuilder.setDrmConfiguration(
+                        new MediaItem.DrmConfiguration.Builder(C.WIDEVINE_UUID)
+                            .setLicenseUri(clearKeyLicenseUrl)
+                            .setLicenseRequestHeaders(headers)
+                            .build()
+                    );
+                } else {
+                    mediaItemBuilder.setDrmConfiguration(
+                        new MediaItem.DrmConfiguration.Builder(C.CLEARKEY_UUID)
+                            .setLicenseUri(clearKeyLicenseUrl)
+                            .setLicenseRequestHeaders(headers)
+                            .setMultiSession(true)
+                            .build()
+                    );
+                }
+            }
+
+            switch (formatTrackIndex) {
+                case FORMAT_DASH:
+                    mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_MPD);
+                    mediaSource = mediaSourceFactory.createMediaSource(mediaItemBuilder.build());
+                    Log.d(TAG, "Attempting playback as: DASH (MPD)");
+                    break;
+
+                case FORMAT_HLS:
+                    mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8);
+                    mediaSource = mediaSourceFactory.createMediaSource(mediaItemBuilder.build());
+                    Log.d(TAG, "Attempting playback as: HLS (M3U8)");
+                    break;
+
+                case FORMAT_PROGRESSIVE:
+                    mediaItemBuilder.setMimeType(null);
+                    mediaSource = new ProgressiveMediaSource.Factory(dataSourceFactory)
+                        .createMediaSource(mediaItemBuilder.build());
+                    Log.d(TAG, "Attempting playback as: Progressive");
+                    break;
+
+                case FORMAT_AUTO:
+                default:
+                    mediaItemBuilder.setMimeType(null);
+                    mediaSource = mediaSourceFactory.createMediaSource(mediaItemBuilder.build());
+                    Log.d(TAG, "Attempting playback as: AUTO (Content-Type detection)");
+                    break;
+            }
 
             player.setMediaSource(mediaSource);
             player.prepare();
             player.setPlayWhenReady(true);
         } catch (Exception e) {
-            Log.e(TAG, "Exception initializing ExoPlayer", e);
+            Log.e(TAG, "Exception initializing ExoPlayer on format index " + formatTrackIndex, e);
             if (fireOnceHelper[0] != null) {
                 fireOnceHelper[0].run();
-                callback.onError(e.getMessage());
+                handlePlaybackFailure(dashManifestUrl, clearKeyLicenseUrl, licenseType, userAgent, cookie, origin, referer, isLastTry, formatTrackIndex, isWidevine, attemptCount, false, e.getMessage(), callback);
             }
+        }
+    }
+
+    private void handlePlaybackFailure(String dashManifestUrl, String clearKeyLicenseUrl, String licenseType, String userAgent, String cookie, String origin, String referer, boolean isLastTry, int formatTrackIndex, boolean isWidevine, int attemptCount, boolean isDrmError, String reason, PlaybackCallback callback) {
+        int nextAttemptCount = attemptCount + 1;
+        if (nextAttemptCount <= 4) {
+            int nextFormatIndex = formatTrackIndex;
+            boolean nextIsWidevine = isWidevine;
+
+            if (isDrmError && clearKeyLicenseUrl != null && !clearKeyLicenseUrl.isEmpty()) {
+                nextIsWidevine = !isWidevine;
+                Log.w(TAG, "DRM Error (" + reason + "). Toggling DRM scheme to Widevine=" + nextIsWidevine);
+            } else {
+                if (formatTrackIndex == FORMAT_AUTO) {
+                    nextFormatIndex = (clearKeyLicenseUrl != null && !clearKeyLicenseUrl.isEmpty()) ? FORMAT_DASH : FORMAT_HLS;
+                } else {
+                    nextFormatIndex = (formatTrackIndex + 1) % 3;
+                }
+                Log.w(TAG, "Format/Container error (" + reason + "). Fallback to format index: " + nextFormatIndex);
+            }
+
+            Log.w(TAG, "Retrying playback (Attempt " + nextAttemptCount + "/4): Format=" + nextFormatIndex + ", Widevine=" + nextIsWidevine);
+            startPlaybackInternal(dashManifestUrl, clearKeyLicenseUrl, licenseType, userAgent, cookie, origin, referer, isLastTry, nextFormatIndex, nextIsWidevine, nextAttemptCount, false, callback);
+        } else {
+            Log.e(TAG, "All DRM & Format fallbacks failed (" + reason + "). Giving up on Phase 1.");
+            callback.onError(reason);
         }
     }
 
@@ -348,20 +509,27 @@ public class DrmActivationService extends Service {
             connection.setConnectTimeout(10000);
             connection.setReadTimeout(10000);
             connection.setRequestMethod("GET");
+            connection.setRequestProperty("Connection", "close");
 
             if (connection.getResponseCode() == HttpURLConnection.HTTP_OK) {
-                BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getInputStream()));
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    result.append(line).append("\n");
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getInputStream()))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        result.append(line).append("\n");
+                    }
                 }
-                reader.close();
             }
         } catch (Exception e) {
             Log.e(TAG, "Error downloading playlist: " + e.getMessage());
             return null;
         } finally {
             if (connection != null) {
+                try {
+                    if (connection.getInputStream() != null) connection.getInputStream().close();
+                } catch (Exception ignored) {}
+                try {
+                    if (connection.getErrorStream() != null) connection.getErrorStream().close();
+                } catch (Exception ignored) {}
                 connection.disconnect();
             }
         }
