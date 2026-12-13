@@ -811,6 +811,10 @@ public class TxUtils {
 
     public static void checkPluginAndStartService(Context context, int targetPort, boolean showToast, boolean isPremium) {
 
+        if (targetPort != 8180) {
+            return;
+        }
+
         if (!isPremium) {
             Log.d("DRM_LAUNCHER", "User is not premium. Skipping DRM activation.");
             return;
@@ -818,12 +822,10 @@ public class TxUtils {
 
         SharedPreferences sharedPreferences = context.getSharedPreferences("plugins_pref", Context.MODE_PRIVATE);
 
-        if (targetPort == 8180) {
-            boolean autoActivate = sharedPreferences.getBoolean("auto_activate_8180", true);
-            if (!autoActivate) {
-                Log.d("DRM_LAUNCHER", "Auto activation of playlist for port 8180 is turned off.");
-                return;
-            }
+        boolean autoActivate = sharedPreferences.getBoolean("auto_activate_8180", true);
+        if (!autoActivate) {
+            Log.d("DRM_LAUNCHER", "Auto activation of playlist for port 8180 is turned off.");
+            return;
         }
 
         String pluginsJson = sharedPreferences.getString("plugins", "[]");

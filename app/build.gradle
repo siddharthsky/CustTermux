@@ -26,6 +26,7 @@ android {
     def splitAPKsForReleaseBuilds = System.getenv("TERMUX_SPLIT_APKS_FOR_RELEASE_BUILDS") ?: "1" // F-Droid does not support split APKs #1904
 
     dependencies {
+    implementation 'androidx.work:work-runtime:2.9.0'
         implementation "androidx.annotation:annotation:1.10.0"
         implementation "androidx.core:core:1.18.0"
         implementation "androidx.drawerlayout:drawerlayout:1.2.0"
@@ -79,8 +80,8 @@ android {
     defaultConfig {
         minSdkVersion project.properties.minSdkVersion.toInteger()
         targetSdkVersion project.properties.targetSdkVersion.toInteger()
-        versionCode 13
-        versionName "0.94"
+        versionCode 15
+        versionName "0.96"
 
         if (appVersionName) versionName = appVersionName
         validateVersionName(versionName)
@@ -187,6 +188,7 @@ android {
 }
 
 dependencies {
+    implementation 'androidx.work:work-runtime:2.9.0'
     testImplementation "junit:junit:4.13.2"
     testImplementation "org.robolectric:robolectric:4.16.1"
     coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.5"

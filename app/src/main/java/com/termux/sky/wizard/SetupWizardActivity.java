@@ -27,6 +27,9 @@ import androidx.core.graphics.drawable.DrawableCompat;
 import com.termux.R;
 import com.termux.sky.TxUtils;
 
+import java.util.ArrayList;
+import java.util.List;
+
 public class SetupWizardActivity extends AppCompatActivity {
 
     private static final String LOG_TAG = "SetupWizardActivity";
@@ -81,52 +84,60 @@ public class SetupWizardActivity extends AppCompatActivity {
             return;
         }
 
-        if (isTVDevice()) {
-            requestRuntimeStoragePermissions();
-            return;
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !isLegacyStoragePossible()) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            boolean manageLaunched = false;
             try {
                 Intent intent = new Intent(
                     Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
                     Uri.parse("package:" + getPackageName())
                 );
-                startActivity(intent);
-                return;
-            } catch (Exception e) {
-                try {
-                    Intent intent = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
+                if (intent.resolveActivity(getPackageManager()) != null) {
                     startActivity(intent);
-                    return;
-                } catch (Exception ex) {
-                    openAppSettings();
-                    return;
+                    manageLaunched = true;
+                }
+            } catch (Exception e) {
+                Log.w(LOG_TAG, "Failed to launch ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION with package URI", e);
+            }
+
+            if (!manageLaunched) {
+                try {
+                    Intent allFilesIntent = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
+                    if (allFilesIntent.resolveActivity(getPackageManager()) != null) {
+                        startActivity(allFilesIntent);
+                        manageLaunched = true;
+                    }
+                } catch (Exception e) {
+                    Log.w(LOG_TAG, "Failed to launch ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION", e);
                 }
             }
+
+            requestRuntimeStoragePermissions();
+
+            if (!manageLaunched) {
+                openAppSettings();
+            }
+            return;
         }
 
         requestRuntimeStoragePermissions();
     }
 
     private void requestRuntimeStoragePermissions() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && getTargetSdkVersion() >= Build.VERSION_CODES.TIRAMISU) {
-            requestPermissions(
-                new String[]{
-                    Manifest.permission.READ_MEDIA_IMAGES,
-                    Manifest.permission.READ_MEDIA_AUDIO,
-                    Manifest.permission.READ_MEDIA_VIDEO
-                },
-                101
-            );
-        } else {
-            requestPermissions(
-                new String[]{
-                    Manifest.permission.READ_EXTERNAL_STORAGE,
-                    Manifest.permission.WRITE_EXTERNAL_STORAGE
-                },
-                101
-            );
+        List<String> permissionsToRequest = new ArrayList<>();
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            permissionsToRequest.add(Manifest.permission.READ_MEDIA_IMAGES);
+            permissionsToRequest.add(Manifest.permission.READ_MEDIA_AUDIO);
+            permissionsToRequest.add(Manifest.permission.READ_MEDIA_VIDEO);
+        }
+
+        permissionsToRequest.add(Manifest.permission.READ_EXTERNAL_STORAGE);
+        permissionsToRequest.add(Manifest.permission.WRITE_EXTERNAL_STORAGE);
+
+        if (!permissionsToRequest.isEmpty()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                requestPermissions(permissionsToRequest.toArray(new String[0]), 101);
+            }
         }
     }
 
@@ -135,12 +146,6 @@ public class SetupWizardActivity extends AppCompatActivity {
     private void requestOverlay() {
         if (hasOverlayPermission()) {
             TxUtils.showCustomToast(this, "Overlay permission already granted");
-            updatePermissionStatus();
-            return;
-        }
-
-        if (isTVDevice()) {
-            TxUtils.showCustomToast(this, "Overlay permission is system managed on TV / Fire TV");
             updatePermissionStatus();
             return;
         }
@@ -182,7 +187,7 @@ public class SetupWizardActivity extends AppCompatActivity {
 
     private boolean isBatteryOptimized() {
         try {
-            if (isTVDevice()) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || isTVDevice()) {
                 return false;
             }
 
@@ -330,37 +335,30 @@ public class SetupWizardActivity extends AppCompatActivity {
 
     private boolean hasStoragePermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (Environment.isExternalStorageManager()) {
-                return true;
-            }
-            if (isTVDevice() || isLegacyStoragePossible()) {
-                return isLegacyStoragePermissionGranted();
-            }
-            return false;
+            return Environment.isExternalStorageManager();
         } else {
             return isLegacyStoragePermissionGranted();
         }
     }
 
-    private boolean isLegacyStoragePossible() {
-        return getTargetSdkVersion() < Build.VERSION_CODES.R;
-    }
+
 
     private boolean isLegacyStoragePermissionGranted() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && getTargetSdkVersion() >= Build.VERSION_CODES.TIRAMISU) {
+        boolean readGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+        boolean writeGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             boolean hasImages = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED;
             boolean hasAudio = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED;
             boolean hasVideo = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED;
-            return hasImages || hasAudio || hasVideo || ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+            return (readGranted || (hasImages && hasAudio && hasVideo)) && writeGranted;
         }
 
-        boolean readGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
-        boolean writeGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
         return readGranted && writeGranted;
     }
 
     private boolean hasOverlayPermission() {
-        if (isTVDevice()) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
             return true;
         }
         try {
@@ -370,12 +368,7 @@ public class SetupWizardActivity extends AppCompatActivity {
         }
     }
 
-    private int getTargetSdkVersion() {
-        if (getApplicationInfo() != null) {
-            return getApplicationInfo().targetSdkVersion;
-        }
-        return Build.VERSION_CODES.KITKAT;
-    }
+
 
     private void setStatus(TextView tv, String text, int colorHex, int iconResId) {
         if (tv == null) return;
@@ -411,10 +404,7 @@ public class SetupWizardActivity extends AppCompatActivity {
         // OVERLAY
         if (statusOverlay != null && btnGrantOverlay != null) {
             boolean granted = hasOverlayPermission();
-            if (isTV) {
-                setStatus(statusOverlay, "Managed by System (TV / Fire TV)", 0xFF4ADE80, R.drawable.tx_check_circle);
-                btnGrantOverlay.setVisibility(View.GONE);
-            } else if (granted) {
+            if (granted) {
                 setStatus(statusOverlay, "Granted", 0xFF4ADE80, R.drawable.tx_check_circle);
                 btnGrantOverlay.setVisibility(View.GONE);
             } else {

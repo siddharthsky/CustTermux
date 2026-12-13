@@ -112,6 +112,8 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
 
     private ExoPlayer player;
     private PlayerView playerView;
+    private android.widget.HorizontalScrollView customScrollView;
+    private int currentRotationStep = 0;
     private ChannelBannerManager bannerManager;
     private ControllerBannerManager controllerBannerManager;
     private DefaultTrackSelector trackSelector;
@@ -353,29 +355,65 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
             prevBtn.setOnClickListener(v -> changeChannel(-1));
         }
 
+        int[] defaultViewsToHide = new int[] {
+            androidx.media3.ui.R.id.exo_settings,
+            androidx.media3.ui.R.id.exo_overflow_show,
+            androidx.media3.ui.R.id.exo_overflow_hide,
+            androidx.media3.ui.R.id.exo_extra_controls,
+            androidx.media3.ui.R.id.exo_subtitle,
+            androidx.media3.ui.R.id.exo_vr
+        };
+        for (int viewId : defaultViewsToHide) {
+            View viewToHide = playerView.findViewById(viewId);
+            if (viewToHide != null) {
+                viewToHide.setVisibility(View.GONE);
+            }
+        }
+
         View nextButton = playerView.findViewById(androidx.media3.ui.R.id.exo_duration);
         if (nextButton != null && nextButton.getParent() instanceof android.view.ViewGroup) {
             android.view.ViewGroup controlGroup = (android.view.ViewGroup) nextButton.getParent();
             int nextButtonIndex = controlGroup.indexOfChild(nextButton);
 
-            ImageButton btnResize = createCustomControl(nextButton, R.drawable.tx_resize, v -> showScreenScaleMenu());
-            ImageButton btnAudio = createCustomControl(nextButton, R.drawable.tx_audio, v -> showTrackSelector(C.TRACK_TYPE_AUDIO, "Select Audio Track"));
-            ImageButton btnVideo = createCustomControl(nextButton, R.drawable.tx_videohd, v -> showCustomVideoTrackSelector());
-            ImageButton btnCC = createCustomControl(nextButton, R.drawable.tx_closed_caption, v -> showTrackSelector(C.TRACK_TYPE_TEXT, "Select Subtitles / CC"));
-            ImageButton btnVolDown = createCustomControl(nextButton, R.drawable.tx_vol_down, v -> adjustSoftwareVolume(false));
-            ImageButton btnVolUp = createCustomControl(nextButton, R.drawable.tx_vol_up, v -> adjustSoftwareVolume(true));
+            for (int i = controlGroup.getChildCount() - 1; i > nextButtonIndex; i--) {
+                View child = controlGroup.getChildAt(i);
+                if (child != null) {
+                    child.setVisibility(View.GONE);
+                }
+            }
 
-            controlGroup.addView(btnResize, nextButtonIndex + 1);
-            controlGroup.addView(btnAudio, nextButtonIndex + 2);
-            controlGroup.addView(btnVideo, nextButtonIndex + 3);
-            controlGroup.addView(btnCC, nextButtonIndex + 4);
-            controlGroup.addView(btnVolDown, nextButtonIndex + 5);
-            controlGroup.addView(btnVolUp, nextButtonIndex + 6);
+            customScrollView = new android.widget.HorizontalScrollView(this);
+            customScrollView.setHorizontalScrollBarEnabled(false);
+            customScrollView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+
+            android.widget.LinearLayout customContainer = new android.widget.LinearLayout(this);
+            customContainer.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+            customContainer.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            customScrollView.addView(customContainer, new android.widget.FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+            ));
+
+            ImageButton btnResize = createCustomControl(R.drawable.tx_resize, v -> showScreenScaleMenu());
+            ImageButton btnRotate = createCustomControl(R.drawable.tx_rotate, v -> rotateScreenNext());
+            btnRotate.setContentDescription("Rotate Screen");
+            ImageButton btnAudio = createCustomControl(R.drawable.tx_audio, v -> showTrackSelector(C.TRACK_TYPE_AUDIO, "Select Audio Track"));
+            ImageButton btnVideo = createCustomControl(R.drawable.tx_videohd, v -> showCustomVideoTrackSelector());
+            ImageButton btnCC = createCustomControl(R.drawable.tx_closed_caption, v -> showTrackSelector(C.TRACK_TYPE_TEXT, "Select Subtitles / CC"));
+            ImageButton btnVolDown = createCustomControl(R.drawable.tx_vol_down, v -> adjustSoftwareVolume(false));
+            ImageButton btnVolUp = createCustomControl(R.drawable.tx_vol_up, v -> adjustSoftwareVolume(true));
+
+            customContainer.addView(btnResize);
+            customContainer.addView(btnAudio);
+            customContainer.addView(btnVideo);
+            customContainer.addView(btnCC);
+            customContainer.addView(btnVolDown);
+            customContainer.addView(btnVolUp);
 
             boolean isCurrentProgram = getIntent().getBooleanExtra("is_current_program", false);
 
             if (isCurrentProgram) {
-                ImageButton btnStartBeginning = createCustomControl(nextButton, R.drawable.ic_catchup_epg, v -> {
+                ImageButton btnStartBeginning = createCustomControl(R.drawable.ic_catchup_epg, v -> {
                     String catchupStartUrl = getIntent().getStringExtra("catchup_start_url");
                     if (catchupStartUrl != null && !catchupStartUrl.isEmpty()) {
                         ChannelModel catchupChannel = new ChannelModel();
@@ -395,8 +433,13 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
                     }
                 });
                 btnStartBeginning.setContentDescription("Start from Beginning");
-                controlGroup.addView(btnStartBeginning, nextButtonIndex + 7);
+                customContainer.addView(btnStartBeginning);
             }
+
+            customContainer.addView(btnRotate);
+
+            controlGroup.addView(customScrollView, nextButtonIndex + 1);
+            updateCustomControlsLayout();
         }
 
         int savedScale = prefs.getInt("global_screen_scale", AspectRatioFrameLayout.RESIZE_MODE_FIT);
@@ -557,7 +600,7 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
     }
 
     @NonNull
-    private ImageButton createCustomControl(View template, int iconResId, View.OnClickListener listener) {
+    private ImageButton createCustomControl(int iconResId, View.OnClickListener listener) {
         ImageButton button = new ImageButton(this);
         button.setImageResource(iconResId);
         button.setBackgroundResource(R.drawable.img_btn_selector);
@@ -565,30 +608,43 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
         button.setScaleType(android.widget.ImageView.ScaleType.CENTER_INSIDE);
 
         float density = getResources().getDisplayMetrics().density;
-        boolean isPortrait = getResources().getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT;
+        int buttonSize = (int) (36 * density);
+        android.widget.LinearLayout.LayoutParams lp = new android.widget.LinearLayout.LayoutParams(buttonSize, buttonSize);
+        lp.gravity = android.view.Gravity.CENTER_VERTICAL;
+        int margin = (int) (2 * density);
+        lp.leftMargin = margin;
+        lp.rightMargin = margin;
+        button.setLayoutParams(lp);
 
-        if (isPortrait) {
-            int buttonWidth = (int) (32 * density);
-            int buttonHeight = (int) (32 * density);
-            android.view.ViewGroup.MarginLayoutParams lp = new android.view.ViewGroup.MarginLayoutParams(buttonWidth, buttonHeight);
-            lp.leftMargin = (int) (2 * density);
-            lp.rightMargin = (int) (2 * density);
-            button.setLayoutParams(lp);
-            int p = (int) (4 * density);
-            button.setPadding(p, p, p, p);
-        } else {
-            button.setLayoutParams(template.getLayoutParams());
-            button.setPadding(
-                template.getPaddingLeft(),
-                template.getPaddingTop(),
-                template.getPaddingRight(),
-                template.getPaddingBottom()
-            );
-        }
-
+        int p = (int) (5 * density);
+        button.setPadding(p, p, p, p);
         button.setOnClickListener(listener);
         button.setFocusable(true);
         return button;
+    }
+
+    private void updateCustomControlsLayout() {
+        if (customScrollView == null) return;
+        float density = getResources().getDisplayMetrics().density;
+        int screenWidth = getResources().getDisplayMetrics().widthPixels;
+        boolean isPortrait = getResources().getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT;
+
+        android.widget.LinearLayout.LayoutParams scrollLp;
+        if (isPortrait) {
+            int maxCustomWidth = (int) (screenWidth * 0.44f);
+            scrollLp = new android.widget.LinearLayout.LayoutParams(maxCustomWidth, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
+        } else {
+            scrollLp = new android.widget.LinearLayout.LayoutParams(android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
+        }
+        scrollLp.gravity = android.view.Gravity.CENTER_VERTICAL;
+        scrollLp.leftMargin = (int) (4 * density);
+        customScrollView.setLayoutParams(scrollLp);
+    }
+
+    @Override
+    public void onConfigurationChanged(@NonNull android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        updateCustomControlsLayout();
     }
 
     private void hideSystemUI() {
@@ -1997,6 +2053,50 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
 //        initializePlayer(v_url, licenseUrl, userAgent, origin, referer, cookie);
 
         checkStatusAndPlay(v_url, licenseUrl, userAgent, origin, referer, cookie, isFromHome);
+    }
+
+    private void rotateScreenNext() {
+        int currentReq = getRequestedOrientation();
+        if (currentReq == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE) {
+            currentRotationStep = 0;
+        } else if (currentReq == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT) {
+            currentRotationStep = 1;
+        } else if (currentReq == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE) {
+            currentRotationStep = 2;
+        } else if (currentReq == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) {
+            currentRotationStep = 3;
+        } else {
+            boolean isPortrait = getResources().getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT;
+            currentRotationStep = isPortrait ? 3 : 0;
+        }
+
+        currentRotationStep = (currentRotationStep + 1) % 4;
+
+        int newOrientation;
+        String toastText;
+
+        switch (currentRotationStep) {
+            case 0:
+                newOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE;
+                toastText = "Screen Rotation: Landscape (90°)";
+                break;
+            case 1:
+                newOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT;
+                toastText = "Screen Rotation: Reverse Portrait (180°)";
+                break;
+            case 2:
+                newOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE;
+                toastText = "Screen Rotation: Reverse Landscape (270°)";
+                break;
+            case 3:
+            default:
+                newOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
+                toastText = "Screen Rotation: Portrait (0°)";
+                break;
+        }
+
+        setRequestedOrientation(newOrientation);
+        Toast.makeText(this, toastText, Toast.LENGTH_SHORT).show();
     }
 
     private void showSettingsMenu() {

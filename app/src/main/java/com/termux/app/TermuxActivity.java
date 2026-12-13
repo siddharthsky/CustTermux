@@ -326,22 +326,27 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         super.onCreate(savedInstanceState);
 
-        startio();
+        if (!TxVerify.isPremium(this)) {
+            startio();
+        }
 
         setContentView(R.layout.activity_termux);
 
         setupAds();
 
-        File homeDir = new File(getFilesDir(), "home");
-        File launchFile = new File(homeDir, ".launch");
-
-        if (launchFile.exists()) {
-            if (launchFile.delete()) {
-                Log.d("FILE", ".launch deleted successfully");
-            } else {
-                Log.d("FILE", "Failed to delete .launch");
+        // Run file I/O operations in background thread
+        Executors.newSingleThreadExecutor().execute(() -> {
+            File homeDir = new File(getFilesDir(), "home");
+            File launchFile = new File(homeDir, ".launch");
+            
+            if (launchFile.exists()) {
+                if (launchFile.delete()) {
+                    Log.d("FILE", ".launch deleted successfully");
+                } else {
+                    Log.d("FILE", "Failed to delete .launch");
+                }
             }
-        }
+        });
 
         SharedPreferences settings = this.getSharedPreferences("settings", MODE_PRIVATE);
 
@@ -481,13 +486,15 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
             checkForUpdate();
         }
 
-        hanaPlayerViz();
-
-        updateAllPlaylistsInBackground(this);
         Executors.newSingleThreadExecutor().execute(() -> {
             boolean isPremium = TxVerify.isPremium(TermuxActivity.this);
             TxUtils.checkPluginAndStartService(TermuxActivity.this, 8180, true, isPremium);
         });
+
+
+        hanaPlayerViz();
+
+        updateAllPlaylistsInBackground(this);
 
 //        new java.io.File(getFilesDir(), "epg_cache.json").delete(); getSharedPreferences("epg_prefs", MODE_PRIVATE).edit().clear().apply();
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -620,8 +627,12 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
                 showUpdate = checkGitLabUpdate(finalLocalVersion);
             }
 
-            if (!showUpdate && !isPremium) {
-                Log.d("GFX", "Checking GitHub for standard update...");
+            if (!showUpdate) {
+                if (isPremium) {
+                    Log.d("GFX", "GitLab update not available for Premium user, checking GitHub...");
+                } else {
+                    Log.d("GFX", "Checking GitHub for standard update...");
+                }
                 showUpdate = checkGitHubUpdate(finalLocalVersion);
             }
 
@@ -1143,16 +1154,9 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
     private void updatePermissionStatus() {
 
-        boolean storageGranted;
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            storageGranted = Environment.isExternalStorageManager();
-        } else {
-            storageGranted = ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.WRITE_EXTERNAL_STORAGE
-            ) == PackageManager.PERMISSION_GRANTED;
-        }
+        boolean storageGranted = PermissionUtils.checkStoragePermission(
+            this, PermissionUtils.isLegacyExternalStoragePossible(this)
+        );
 
         if (storageGranted) {
 //            storageStatus.setText("Granted");
@@ -1164,7 +1168,16 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
             storageDot.setTextColor(android.graphics.Color.parseColor("#FF5252"));
         }
 
-        boolean overlayGranted = Settings.canDrawOverlays(this);
+        boolean overlayGranted;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            overlayGranted = true;
+        } else {
+            try {
+                overlayGranted = Settings.canDrawOverlays(this);
+            } catch (Exception e) {
+                overlayGranted = true;
+            }
+        }
 
         if (overlayGranted) {
 //            overlayStatus.setText("Granted");

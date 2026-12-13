@@ -100,17 +100,33 @@ public class TxBootReceiver extends BroadcastReceiver {
             }
         }
 
-        Handler handler = new Handler(Looper.getMainLooper());
+        // REMOVE previous Handler based approach:
+        // Handler handler = new Handler(Looper.getMainLooper());
+        //
+        // if (background && autoStart) {
+        //     handler.postDelayed(() -> {
+        //         try {
+        //             TxUtils.checkPluginAndStartService(context, 8180, false, TxVerify.isPremium(context));
+        //         } catch (Exception e) {
+        //             Log.e("BootReceiver", "Error checking plugin and starting service", e);
+        //         }
+        //     }, 5000);
+        // }
 
         if (background && autoStart) {
-            handler.postDelayed(() -> {
-                try {
-                    TxUtils.checkPluginAndStartService(context, 8180, false, TxVerify.isPremium(context));
-                } catch (Exception e) {
-                    Log.e("BootReceiver", "Error checking plugin and starting service", e);
-                }
-            }, 5000);
+            androidx.work.Constraints constraints = new androidx.work.Constraints.Builder()
+                .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+                .build();
+
+            androidx.work.OneTimeWorkRequest activationWork =
+                new androidx.work.OneTimeWorkRequest.Builder(PremiumActivationWorker.class)
+                    .setConstraints(constraints)
+                    .build();
+
+            androidx.work.WorkManager.getInstance(context).enqueue(activationWork);
         }
+
+        Handler handler = new Handler(Looper.getMainLooper()); // Keep for the app launch retry below
 
         if (!autoStart || !boot_start_app) {
             Log.d("BOOT", "SKIP APP LAUNCH");

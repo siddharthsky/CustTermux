@@ -23,6 +23,9 @@ import androidx.core.content.ContextCompat;
 
 import com.termux.R;
 
+import java.util.ArrayList;
+import java.util.List;
+
 public class TxStartupChecker {
 
     private static final String LOG_TAG = "TxStartupChecker";
@@ -229,12 +232,8 @@ public class TxStartupChecker {
             return;
         }
 
-        if (isAndroidTV()) {
-            requestRuntimeStoragePermissions();
-            return;
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !isLegacyStoragePossible()) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            boolean manageLaunched = false;
             try {
                 Intent intent = new Intent(
                     Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
@@ -242,23 +241,29 @@ public class TxStartupChecker {
 
                 if (intent.resolveActivity(activity.getPackageManager()) != null) {
                     activity.startActivity(intent);
-                    return;
+                    manageLaunched = true;
                 }
             } catch (Exception e) {
                 Log.w(LOG_TAG, "Failed to launch ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION with package URI", e);
             }
 
-            try {
-                Intent allFilesIntent = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
-                if (allFilesIntent.resolveActivity(activity.getPackageManager()) != null) {
-                    activity.startActivity(allFilesIntent);
-                    return;
+            if (!manageLaunched) {
+                try {
+                    Intent allFilesIntent = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
+                    if (allFilesIntent.resolveActivity(activity.getPackageManager()) != null) {
+                        activity.startActivity(allFilesIntent);
+                        manageLaunched = true;
+                    }
+                } catch (Exception e) {
+                    Log.w(LOG_TAG, "Failed to launch ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION", e);
                 }
-            } catch (Exception e) {
-                Log.w(LOG_TAG, "Failed to launch ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION", e);
             }
 
-            openAppSettings();
+            requestRuntimeStoragePermissions();
+
+            if (!manageLaunched) {
+                openAppSettings();
+            }
             return;
         }
 
@@ -268,23 +273,21 @@ public class TxStartupChecker {
     private void requestRuntimeStoragePermissions() {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && getTargetSdkVersion() >= Build.VERSION_CODES.TIRAMISU) {
-            activity.requestPermissions(
-                new String[]{
-                    Manifest.permission.READ_MEDIA_IMAGES,
-                    Manifest.permission.READ_MEDIA_AUDIO,
-                    Manifest.permission.READ_MEDIA_VIDEO
-                },
-                101
-            );
-        } else {
-            activity.requestPermissions(
-                new String[]{
-                    Manifest.permission.READ_EXTERNAL_STORAGE,
-                    Manifest.permission.WRITE_EXTERNAL_STORAGE
-                },
-                101
-            );
+        List<String> permissionsToRequest = new ArrayList<>();
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            permissionsToRequest.add(Manifest.permission.READ_MEDIA_IMAGES);
+            permissionsToRequest.add(Manifest.permission.READ_MEDIA_AUDIO);
+            permissionsToRequest.add(Manifest.permission.READ_MEDIA_VIDEO);
+        }
+
+        permissionsToRequest.add(Manifest.permission.READ_EXTERNAL_STORAGE);
+        permissionsToRequest.add(Manifest.permission.WRITE_EXTERNAL_STORAGE);
+
+        if (!permissionsToRequest.isEmpty()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                activity.requestPermissions(permissionsToRequest.toArray(new String[0]), 101);
+            }
         }
     }
 
@@ -292,37 +295,30 @@ public class TxStartupChecker {
 
     private boolean hasStoragePermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (Environment.isExternalStorageManager()) {
-                return true;
-            }
-            if (isAndroidTV() || isLegacyStoragePossible()) {
-                return isLegacyStoragePermissionGranted();
-            }
-            return false;
+            return Environment.isExternalStorageManager();
         } else {
             return isLegacyStoragePermissionGranted();
         }
     }
 
-    private boolean isLegacyStoragePossible() {
-        return getTargetSdkVersion() < Build.VERSION_CODES.R;
-    }
+
 
     private boolean isLegacyStoragePermissionGranted() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && getTargetSdkVersion() >= Build.VERSION_CODES.TIRAMISU) {
+        boolean readGranted = ContextCompat.checkSelfPermission(activity, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+        boolean writeGranted = ContextCompat.checkSelfPermission(activity, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             boolean hasImages = ContextCompat.checkSelfPermission(activity, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED;
             boolean hasAudio = ContextCompat.checkSelfPermission(activity, Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED;
             boolean hasVideo = ContextCompat.checkSelfPermission(activity, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED;
-            return hasImages || hasAudio || hasVideo || ContextCompat.checkSelfPermission(activity, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+            return (readGranted || (hasImages && hasAudio && hasVideo)) && writeGranted;
         }
 
-        boolean readGranted = ContextCompat.checkSelfPermission(activity, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
-        boolean writeGranted = ContextCompat.checkSelfPermission(activity, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
         return readGranted && writeGranted;
     }
 
     private boolean hasOverlayPermission() {
-        if (isAndroidTV()) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
             return true;
         }
 
@@ -334,12 +330,7 @@ public class TxStartupChecker {
         }
     }
 
-    private int getTargetSdkVersion() {
-        if (activity != null && activity.getApplicationInfo() != null) {
-            return activity.getApplicationInfo().targetSdkVersion;
-        }
-        return Build.VERSION_CODES.KITKAT;
-    }
+
 
     private void openAppSettings() {
         try {

@@ -237,7 +237,7 @@
             android:layout_height="36dp"
             android:layout_margin="4dp"
             android:paddingHorizontal="16dp"
-            android:background="@drawable/button_card">
+            android:background="@drawable/ip_bar_bg">
 
             <TextView
                 android:id="@+id/storage_permission_dot"

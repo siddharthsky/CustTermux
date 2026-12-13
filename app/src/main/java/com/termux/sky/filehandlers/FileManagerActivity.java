@@ -1,12 +1,16 @@
 package com.termux.sky.filehandlers;
 
 import android.app.AlertDialog;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.graphics.Color;
+import android.hardware.usb.UsbManager;
 import android.net.Uri;
 import android.os.Bundle;
-import android.os.Environment;
+import android.provider.Settings;
+import android.text.format.Formatter;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.LayoutInflater;
@@ -15,12 +19,14 @@ import android.view.ViewGroup;
 import android.webkit.MimeTypeMap;
 import android.widget.ArrayAdapter;
 import android.widget.FrameLayout;
+import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.FileProvider;
 
@@ -33,19 +39,30 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.channels.FileChannel;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 
 public class FileManagerActivity extends AppCompatActivity {
 
+    private static final String TAG = "FileManagerActivity";
+    private static final int REQUEST_CODE_SAF_PICK = 9876;
+
     private File currentDir = null;
-    private FileAdapter adapter;
     private ListView listView;
     private TextView pathText;
     private LinearLayout actionToolbar;
+    private ImageButton btnRefreshDrives;
+    private ImageButton btnSafPicker;
+    private ImageButton btnNewFolder;
 
     private File clipboardFile = null;
     private boolean isMoveOperation = false;
+
+    private List<StorageVolumeHelper.StorageItem> storageRoots = new ArrayList<>();
+    private BroadcastReceiver usbReceiver;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -56,53 +73,160 @@ public class FileManagerActivity extends AppCompatActivity {
         pathText = findViewById(R.id.currentPath);
         actionToolbar = findViewById(R.id.actionToolbar);
 
+        btnRefreshDrives = findViewById(R.id.btnRefreshDrives);
+        btnSafPicker = findViewById(R.id.btnSafPicker);
+        btnNewFolder = findViewById(R.id.btnNewFolder);
+
+        btnRefreshDrives.setOnClickListener(v -> {
+            Toast.makeText(this, "Scanning USB & Storage Drives...", Toast.LENGTH_SHORT).show();
+            showRootMenu();
+        });
+
+        btnSafPicker.setOnClickListener(v -> openSafPicker());
+
+        btnNewFolder.setOnClickListener(v -> showNewFolderDialog());
+
         showRootMenu();
 
         listView.setOnItemClickListener((parent, view, position, id) -> {
-            File selected = (File) adapter.getItem(position);
-
             if (currentDir == null) {
-                currentDir = selected;
-                updateFileList();
-            } else if (selected == null) {
-                goBack();
-            } else if (selected.isDirectory()) {
-                currentDir = selected;
-                updateFileList();
+                // In Root Storage Menu
+                if (position >= 0 && position < storageRoots.size()) {
+                    StorageVolumeHelper.StorageItem selectedStorage = storageRoots.get(position);
+                    if (selectedStorage.rootFile != null && selectedStorage.rootFile.exists()) {
+                        currentDir = selectedStorage.rootFile;
+                        updateFileList();
+                    } else if (selectedStorage.isSaf && selectedStorage.safUri != null) {
+                        Toast.makeText(this, "SAF Volume: " + selectedStorage.title, Toast.LENGTH_SHORT).show();
+                    } else {
+                        Toast.makeText(this, "Storage location unavailable: " + selectedStorage.path, Toast.LENGTH_SHORT).show();
+                    }
+                }
             } else {
-                openFile(selected);
+                // Inside Directory
+                FileAdapter adapter = (FileAdapter) listView.getAdapter();
+                File selected = adapter.getItem(position);
+
+                if (selected == null) {
+                    goBack();
+                } else if (selected.isDirectory()) {
+                    currentDir = selected;
+                    updateFileList();
+                } else {
+                    openFile(selected);
+                }
             }
         });
 
         listView.setOnItemLongClickListener((parent, view, position, id) -> {
-            File selected = (File) adapter.getItem(position);
-            if (selected != null) {
-                showFileOptions(selected);
+            if (currentDir == null) {
+                if (position >= 0 && position < storageRoots.size()) {
+                    StorageVolumeHelper.StorageItem selectedStorage = storageRoots.get(position);
+                    showStorageOptions(selectedStorage);
+                }
+            } else {
+                FileAdapter adapter = (FileAdapter) listView.getAdapter();
+                File selected = adapter.getItem(position);
+                if (selected != null) {
+                    showFileOptions(selected);
+                }
             }
             return true;
         });
 
+        registerUsbReceiver();
         setupAds();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (usbReceiver != null) {
+            try {
+                unregisterReceiver(usbReceiver);
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private void registerUsbReceiver() {
+        IntentFilter mediaFilter = new IntentFilter();
+        mediaFilter.addAction(Intent.ACTION_MEDIA_MOUNTED);
+        mediaFilter.addAction(Intent.ACTION_MEDIA_UNMOUNTED);
+        mediaFilter.addAction(Intent.ACTION_MEDIA_REMOVED);
+        mediaFilter.addAction(Intent.ACTION_MEDIA_EJECT);
+        mediaFilter.addDataScheme("file");
+
+        IntentFilter usbFilter = new IntentFilter();
+        usbFilter.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
+        usbFilter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
+
+        usbReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                String action = intent.getAction();
+                Log.d(TAG, "Storage broadcast received: " + action);
+                if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(action) || Intent.ACTION_MEDIA_MOUNTED.equals(action)) {
+                    Toast.makeText(FileManagerActivity.this, "🔌 USB Storage Connected", Toast.LENGTH_SHORT).show();
+                } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(action)
+                        || Intent.ACTION_MEDIA_UNMOUNTED.equals(action)
+                        || Intent.ACTION_MEDIA_REMOVED.equals(action)) {
+                    Toast.makeText(FileManagerActivity.this, "🔌 USB Storage Disconnected", Toast.LENGTH_SHORT).show();
+                }
+                if (currentDir == null) {
+                    showRootMenu();
+                }
+            }
+        };
+
+        try {
+            registerReceiver(usbReceiver, mediaFilter);
+            registerReceiver(usbReceiver, usbFilter);
+        } catch (Exception e) {
+            Log.e(TAG, "Error registering USB receiver", e);
+        }
+    }
+
+    private void openSafPicker() {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            startActivityForResult(intent, REQUEST_CODE_SAF_PICK);
+        } catch (Exception e) {
+            Toast.makeText(this, "Storage Access Framework picker not available", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_CODE_SAF_PICK && resultCode == RESULT_OK && data != null) {
+            Uri uri = data.getData();
+            if (uri != null) {
+                try {
+                    getContentResolver().takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    );
+                    Toast.makeText(this, "USB Storage Access Granted!", Toast.LENGTH_SHORT).show();
+                } catch (Exception e) {
+                    Log.e(TAG, "Error saving SAF permission: ", e);
+                }
+                showRootMenu();
+            }
+        }
     }
 
     private void showRootMenu() {
         currentDir = null;
-        pathText.setText("Select Storage");
-        List<File> roots = new ArrayList<>();
+        pathText.setText("Select Storage / USB Drive");
+        btnNewFolder.setVisibility(View.GONE);
+        btnRefreshDrives.setVisibility(View.VISIBLE);
+        btnSafPicker.setVisibility(View.VISIBLE);
 
-        roots.add(Environment.getExternalStorageDirectory());
-
-        roots.add(getFilesDir());
-
-        File[] externalDirs = getExternalFilesDirs(null);
-        for (File f : externalDirs) {
-            if (f != null && !f.getAbsolutePath().contains(getPackageName())) {
-                String path = f.getAbsolutePath().split("/Android")[0];
-                roots.add(new File(path));
-            }
-        }
-
-        adapter = new FileAdapter(this, roots, true);
+        storageRoots = StorageVolumeHelper.getStorageVolumes(this);
+        StorageAdapter adapter = new StorageAdapter(this, storageRoots);
         listView.setAdapter(adapter);
     }
 
@@ -113,6 +237,10 @@ public class FileManagerActivity extends AppCompatActivity {
         }
 
         pathText.setText(currentDir.getAbsolutePath());
+        btnNewFolder.setVisibility(View.VISIBLE);
+        btnRefreshDrives.setVisibility(View.GONE);
+        btnSafPicker.setVisibility(View.GONE);
+
         File[] allFiles = currentDir.listFiles();
         List<File> filteredList = new ArrayList<>();
 
@@ -139,35 +267,101 @@ public class FileManagerActivity extends AppCompatActivity {
             });
         }
 
-        adapter = new FileAdapter(this, filteredList, false);
+        FileAdapter adapter = new FileAdapter(this, filteredList);
         listView.setAdapter(adapter);
         updateToolbar();
+    }
+
+    private void showStorageOptions(StorageVolumeHelper.StorageItem storageItem) {
+        String[] options;
+        if (storageItem.isSaf) {
+            options = new String[]{"Open Volume", "Revoke SAF Access"};
+        } else if (storageItem.isUsb) {
+            options = new String[]{"Open Volume", "Refresh Storage", "Storage Settings"};
+        } else {
+            options = new String[]{"Open Volume", "Refresh Storage"};
+        }
+
+        new AlertDialog.Builder(this)
+                .setTitle(storageItem.title)
+                .setItems(options, (dialog, which) -> {
+                    if (which == 0) {
+                        if (storageItem.rootFile != null && storageItem.rootFile.exists()) {
+                            currentDir = storageItem.rootFile;
+                            updateFileList();
+                        }
+                    } else if (which == 1) {
+                        if (storageItem.isSaf && storageItem.safUri != null) {
+                            try {
+                                getContentResolver().releasePersistableUriPermission(
+                                        storageItem.safUri,
+                                        Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                                );
+                                Toast.makeText(this, "SAF Access Revoked", Toast.LENGTH_SHORT).show();
+                            } catch (Exception ignored) {}
+                            showRootMenu();
+                        } else {
+                            showRootMenu();
+                        }
+                    } else if (which == 2) {
+                        try {
+                            startActivity(new Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS));
+                        } catch (Exception e) {
+                            Toast.makeText(this, "Storage settings not available", Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                }).show();
     }
 
     private void showFileOptions(File file) {
         String[] options = {"Copy", "Move", "Delete", "Rename"};
         new AlertDialog.Builder(this)
-            .setTitle(file.getName())
-            .setItems(options, (dialog, which) -> {
-                switch (which) {
-                    case 0: // Copy
-                        clipboardFile = file;
-                        isMoveOperation = false;
-                        updateToolbar();
-                        break;
-                    case 1: // Move
-                        clipboardFile = file;
-                        isMoveOperation = true;
-                        updateToolbar();
-                        break;
-                    case 2: // Delete
-                        confirmDelete(file);
-                        break;
-                    case 3: // Rename
-                        showRenameDialog(file);
-                        break;
+                .setTitle(file.getName())
+                .setItems(options, (dialog, which) -> {
+                    switch (which) {
+                        case 0: // Copy
+                            clipboardFile = file;
+                            isMoveOperation = false;
+                            updateToolbar();
+                            break;
+                        case 1: // Move
+                            clipboardFile = file;
+                            isMoveOperation = true;
+                            updateToolbar();
+                            break;
+                        case 2: // Delete
+                            confirmDelete(file);
+                            break;
+                        case 3: // Rename
+                            showRenameDialog(file);
+                            break;
+                    }
+                }).show();
+    }
+
+    private void showNewFolderDialog() {
+        if (currentDir == null) return;
+        AlertDialog.Builder builder = new AlertDialog.Builder(this);
+        builder.setTitle("Create New Folder");
+
+        final android.widget.EditText input = new android.widget.EditText(this);
+        input.setHint("Folder Name");
+        builder.setView(input);
+
+        builder.setPositiveButton("Create", (dialog, which) -> {
+            String folderName = input.getText().toString().trim();
+            if (!folderName.isEmpty()) {
+                File newDir = new File(currentDir, folderName);
+                if (newDir.mkdirs() || newDir.exists()) {
+                    Toast.makeText(this, "Folder created", Toast.LENGTH_SHORT).show();
+                    updateFileList();
+                } else {
+                    Toast.makeText(this, "Failed to create folder", Toast.LENGTH_SHORT).show();
                 }
-            }).show();
+            }
+        });
+        builder.setNegativeButton("Cancel", null);
+        builder.show();
     }
 
     private void updateToolbar() {
@@ -191,6 +385,13 @@ public class FileManagerActivity extends AppCompatActivity {
             if (isMoveOperation) {
                 if (clipboardFile.renameTo(dest)) {
                     Toast.makeText(this, "Moved successfully", Toast.LENGTH_SHORT).show();
+                } else {
+                    copyFile(clipboardFile, dest);
+                    if (clipboardFile.delete()) {
+                        Toast.makeText(this, "Moved successfully", Toast.LENGTH_SHORT).show();
+                    } else {
+                        Toast.makeText(this, "Copied, but failed to remove original", Toast.LENGTH_SHORT).show();
+                    }
                 }
             } else {
                 copyFile(clipboardFile, dest);
@@ -205,24 +406,46 @@ public class FileManagerActivity extends AppCompatActivity {
     }
 
     private void copyFile(File source, File dest) throws IOException {
-        try (FileChannel in = new FileInputStream(source).getChannel();
-             FileChannel out = new FileOutputStream(dest).getChannel()) {
-            out.transferFrom(in, 0, in.size());
+        if (source.isDirectory()) {
+            if (!dest.exists()) dest.mkdirs();
+            File[] files = source.listFiles();
+            if (files != null) {
+                for (File f : files) {
+                    copyFile(f, new File(dest, f.getName()));
+                }
+            }
+        } else {
+            try (FileChannel in = new FileInputStream(source).getChannel();
+                 FileChannel out = new FileOutputStream(dest).getChannel()) {
+                out.transferFrom(in, 0, in.size());
+            }
         }
     }
 
     private void confirmDelete(File file) {
         new AlertDialog.Builder(this)
-            .setMessage("Delete " + file.getName() + "?")
-            .setPositiveButton("Delete", (d, w) -> {
-                if (file.delete()) {
-                    updateFileList();
-                } else {
-                    Toast.makeText(this, "Delete failed", Toast.LENGTH_SHORT).show();
+                .setMessage("Delete " + file.getName() + "?")
+                .setPositiveButton("Delete", (d, w) -> {
+                    if (deleteRecursive(file)) {
+                        updateFileList();
+                    } else {
+                        Toast.makeText(this, "Delete failed", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private boolean deleteRecursive(File fileOrDirectory) {
+        if (fileOrDirectory.isDirectory()) {
+            File[] children = fileOrDirectory.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    deleteRecursive(child);
                 }
-            })
-            .setNegativeButton("Cancel", null)
-            .show();
+            }
+        }
+        return fileOrDirectory.delete();
     }
 
     private void showRenameDialog(File file) {
@@ -254,9 +477,9 @@ public class FileManagerActivity extends AppCompatActivity {
         try {
             Intent intent = new Intent(Intent.ACTION_VIEW);
             Uri uri = FileProvider.getUriForFile(
-                this,
-                "com.termux.fileprovider",
-                file
+                    this,
+                    "com.termux.fileprovider",
+                    file
             );
             String mimeType = getMimeType(file);
             intent.setDataAndType(uri, mimeType);
@@ -266,10 +489,10 @@ public class FileManagerActivity extends AppCompatActivity {
             startActivity(intent);
         } catch (IllegalArgumentException e) {
             Toast.makeText(this, "FileProvider not configured correctly.", Toast.LENGTH_LONG).show();
-            Log.e("FileManager", "FileProvider Error: ", e);
+            Log.e(TAG, "FileProvider Error: ", e);
         } catch (Exception e) {
             Toast.makeText(this, "No app found to open this file type.", Toast.LENGTH_SHORT).show();
-            Log.e("FileManager", "Open File Error: ", e);
+            Log.e(TAG, "Open File Error: ", e);
         }
     }
 
@@ -292,14 +515,22 @@ public class FileManagerActivity extends AppCompatActivity {
         }
 
         String currentPath = currentDir.getAbsolutePath();
-        String deviceRoot = Environment.getExternalStorageDirectory().getAbsolutePath();
-        String appFilesRoot = getFilesDir().getAbsolutePath();
+        File parent = currentDir.getParentFile();
 
-        if (currentPath.equals(deviceRoot) || currentPath.equals(appFilesRoot)) {
+        // Check if current is root of any storage item
+        boolean isStorageRoot = false;
+        for (StorageVolumeHelper.StorageItem item : storageRoots) {
+            if (item.rootFile != null && currentPath.equalsIgnoreCase(item.rootFile.getAbsolutePath())) {
+                isStorageRoot = true;
+                break;
+            }
+        }
+
+        if (isStorageRoot || parent == null || !parent.canRead()) {
             currentDir = null;
-            updateFileList();
+            showRootMenu();
         } else {
-            currentDir = currentDir.getParentFile();
+            currentDir = parent;
             updateFileList();
         }
     }
@@ -309,39 +540,120 @@ public class FileManagerActivity extends AppCompatActivity {
         goBack();
     }
 
-    // --- ADAPTER ---
-    private static class FileAdapter extends ArrayAdapter<File> {
-        private boolean isRootView;
+    // --- STORAGE ADAPTER (For Root Menu) ---
+    private static class StorageAdapter extends ArrayAdapter<StorageVolumeHelper.StorageItem> {
         private final LayoutInflater inflater;
+        private final Context context;
 
-        public FileAdapter(Context context, List<File> files, boolean isRootView) {
-            super(context, android.R.layout.simple_list_item_1, files);
-            this.isRootView = isRootView;
-            this.inflater = LayoutInflater.from(context); // Initialize the inflater
+        public StorageAdapter(Context context, List<StorageVolumeHelper.StorageItem> items) {
+            super(context, R.layout.item_file_manager, items);
+            this.context = context;
+            this.inflater = LayoutInflater.from(context);
         }
 
         @NonNull
         @Override
         public View getView(int position, View convertView, @NonNull ViewGroup parent) {
-
             View view = convertView;
             if (view == null) {
-                view = inflater.inflate(android.R.layout.simple_list_item_1, parent, false);
+                view = inflater.inflate(R.layout.item_file_manager, parent, false);
             }
 
-            TextView tv = view.findViewById(android.R.id.text1);
+            TextView iconView = view.findViewById(R.id.item_icon);
+            TextView titleView = view.findViewById(R.id.item_title);
+            TextView subtitleView = view.findViewById(R.id.item_subtitle);
+            TextView badgeView = view.findViewById(R.id.item_badge);
+
+            StorageVolumeHelper.StorageItem item = getItem(position);
+            if (item != null) {
+                iconView.setText(item.icon);
+                titleView.setText(item.title);
+                subtitleView.setText(item.getFormattedSpace(context) + " • " + item.path);
+
+                String badge = item.getBadgeText();
+                if (badge != null && !badge.isEmpty()) {
+                    badgeView.setText(badge);
+                    badgeView.setVisibility(View.VISIBLE);
+                    if (item.isUsb) {
+                        badgeView.setTextColor(Color.parseColor("#00E676"));
+                        badgeView.setBackgroundColor(Color.parseColor("#1A00E676"));
+                    } else if (item.isSaf) {
+                        badgeView.setTextColor(Color.parseColor("#00B0FF"));
+                        badgeView.setBackgroundColor(Color.parseColor("#1A00B0FF"));
+                    } else {
+                        badgeView.setTextColor(Color.parseColor("#FFD600"));
+                        badgeView.setBackgroundColor(Color.parseColor("#1AFFD600"));
+                    }
+                } else {
+                    badgeView.setVisibility(View.GONE);
+                }
+            }
+
+            return view;
+        }
+    }
+
+    // --- FILE ADAPTER (For Directory Files) ---
+    private static class FileAdapter extends ArrayAdapter<File> {
+        private final LayoutInflater inflater;
+        private final Context context;
+        private final SimpleDateFormat dateFormat = new SimpleDateFormat("MMM dd, yyyy HH:mm", Locale.getDefault());
+
+        public FileAdapter(Context context, List<File> files) {
+            super(context, R.layout.item_file_manager, files);
+            this.context = context;
+            this.inflater = LayoutInflater.from(context);
+        }
+
+        @NonNull
+        @Override
+        public View getView(int position, View convertView, @NonNull ViewGroup parent) {
+            View view = convertView;
+            if (view == null) {
+                view = inflater.inflate(R.layout.item_file_manager, parent, false);
+            }
+
+            TextView iconView = view.findViewById(R.id.item_icon);
+            TextView titleView = view.findViewById(R.id.item_title);
+            TextView subtitleView = view.findViewById(R.id.item_subtitle);
+            TextView badgeView = view.findViewById(R.id.item_badge);
+
             File file = getItem(position);
 
-            if (isRootView) {
-                tv.setText("💾 " + (file != null ? file.getAbsolutePath() : "Unknown"));
-            } else if (file == null) {
-                tv.setText("⬅️ .. (Go Back)");
+            if (file == null) {
+                iconView.setText("⬅️");
+                titleView.setText(".. (Go Back)");
+                subtitleView.setText("Return to parent folder / root storage");
+                badgeView.setVisibility(View.GONE);
+            } else if (file.isDirectory()) {
+                iconView.setText("📁");
+                titleView.setText(file.getName());
+                File[] children = file.listFiles();
+                int itemCount = children != null ? children.length : 0;
+                subtitleView.setText("Folder • " + itemCount + " items • " + dateFormat.format(new Date(file.lastModified())));
+                badgeView.setText("DIR");
+                badgeView.setTextColor(Color.parseColor("#80D8FF"));
+                badgeView.setBackgroundColor(Color.parseColor("#1A80D8FF"));
+                badgeView.setVisibility(View.VISIBLE);
             } else {
-                tv.setText(file.isDirectory() ? "📁 " + file.getName() : "📄 " + file.getName());
+                iconView.setText(getFileIcon(file));
+                titleView.setText(file.getName());
+                String sizeStr = Formatter.formatShortFileSize(context, file.length());
+                subtitleView.setText(sizeStr + " • " + dateFormat.format(new Date(file.lastModified())));
+                badgeView.setVisibility(View.GONE);
             }
 
-            tv.setTextColor(Color.WHITE);
             return view;
+        }
+
+        private String getFileIcon(File file) {
+            String name = file.getName().toLowerCase();
+            if (name.endsWith(".mp4") || name.endsWith(".mkv") || name.endsWith(".avi") || name.endsWith(".ts") || name.endsWith(".m3u8")) return "🎬";
+            if (name.endsWith(".mp3") || name.endsWith(".flac") || name.endsWith(".wav") || name.endsWith(".aac") || name.endsWith(".m4a")) return "🎵";
+            if (name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png") || name.endsWith(".gif") || name.endsWith(".webp")) return "🖼️";
+            if (name.endsWith(".zip") || name.endsWith(".tar") || name.endsWith(".gz") || name.endsWith(".7z") || name.endsWith(".apk")) return "📦";
+            if (name.endsWith(".txt") || name.endsWith(".json") || name.endsWith(".xml") || name.endsWith(".sh") || name.endsWith(".py") || name.endsWith(".m3u")) return "📜";
+            return "📄";
         }
     }
 
@@ -352,8 +664,8 @@ public class FileManagerActivity extends AppCompatActivity {
             if (!TxVerify.isPremium(this)) {
                 Banner banner = new Banner(this);
                 FrameLayout.LayoutParams bannerParams = new FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT
                 );
                 bannerParams.gravity = Gravity.CENTER;
                 banner.setLayoutParams(bannerParams);

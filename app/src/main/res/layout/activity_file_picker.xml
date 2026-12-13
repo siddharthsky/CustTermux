@@ -17,16 +17,57 @@
         app:cardCornerRadius="12dp"
         app:cardElevation="0dp">
 
-        <TextView
-            android:id="@+id/currentPath"
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="/sdcard"
-            android:textColor="#E3E3E3"
-            android:textSize="15sp"
-            android:fontFamily="sans-serif-medium"
-            android:padding="16dp"
-            android:letterSpacing="0.02" />
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="8dp">
+
+            <TextView
+                android:id="@+id/currentPath"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Select Storage"
+                android:textColor="#E3E3E3"
+                android:textSize="14sp"
+                android:fontFamily="sans-serif-medium"
+                android:padding="8dp"
+                android:letterSpacing="0.02"
+                android:maxLines="2"
+                android:ellipsize="middle" />
+
+            <ImageButton
+                android:id="@+id/btnNewFolder"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:src="@android:drawable/ic_menu_add"
+                android:contentDescription="New Folder"
+                app:tint="#00E676"
+                android:visibility="gone" />
+
+            <ImageButton
+                android:id="@+id/btnSafPicker"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:src="@android:drawable/ic_menu_agenda"
+                android:contentDescription="SAF USB Picker"
+                app:tint="#00B0FF" />
+
+            <ImageButton
+                android:id="@+id/btnRefreshDrives"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:src="@android:drawable/stat_notify_sync"
+                android:contentDescription="Refresh Storage"
+                app:tint="#FFD600" />
+
+        </LinearLayout>
 
     </androidx.cardview.widget.CardView>
 
