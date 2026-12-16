@@ -5,13 +5,17 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.format.Formatter;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
@@ -64,8 +68,13 @@ public class FilePickerActivity extends AppCompatActivity {
         btnRefreshDrives.setBackgroundResource(R.drawable.golden_focus_selector);
         btnSafPicker.setBackgroundResource(R.drawable.golden_focus_selector);
         btnNewFolder.setBackgroundResource(R.drawable.golden_focus_selector);
+        btnRefreshDrives.setFocusable(true);
+        btnSafPicker.setFocusable(true);
+        btnNewFolder.setFocusable(true);
 
         btnNewFolder.setVisibility(View.GONE);
+
+        configureListViewForTv();
 
         fileFilters = getIntent().getStringArrayExtra(EXTRA_FILTERS);
         storageRoots = StorageVolumeHelper.getStorageVolumes(this);
@@ -76,6 +85,37 @@ public class FilePickerActivity extends AppCompatActivity {
         });
 
         btnSafPicker.setOnClickListener(v -> openSafPicker());
+
+        listView.setOnItemClickListener((parent, view, position, id) -> {
+            if (currentDir == null) {
+                if (position >= 0 && position < storageRoots.size()) {
+                    StorageVolumeHelper.StorageItem selectedStorage = storageRoots.get(position);
+                    if (selectedStorage.rootFile != null && selectedStorage.rootFile.exists()) {
+                        currentDir = selectedStorage.rootFile;
+                        updateFileList();
+                    } else {
+                        Toast.makeText(this, "Storage location unavailable", Toast.LENGTH_SHORT).show();
+                    }
+                }
+            } else {
+                if (!(listView.getAdapter() instanceof FileAdapter)) return;
+                FileAdapter adapter = (FileAdapter) listView.getAdapter();
+                if (position < 0 || position >= adapter.getCount()) return;
+                File selected = adapter.getItem(position);
+
+                if (selected == null) {
+                    goBack();
+                } else if (selected.isDirectory()) {
+                    currentDir = selected;
+                    updateFileList();
+                } else {
+                    Intent resultIntent = new Intent();
+                    resultIntent.setData(Uri.fromFile(selected));
+                    setResult(Activity.RESULT_OK, resultIntent);
+                    finish();
+                }
+            }
+        });
 
         String initialPath = getIntent().getStringExtra(EXTRA_INITIAL_PATH);
         if (initialPath != null) {
@@ -90,46 +130,82 @@ public class FilePickerActivity extends AppCompatActivity {
             showRootMenu();
         }
 
-        listView.setOnItemClickListener((parent, view, position, id) -> {
-            if (currentDir == null) {
-                // Storage Root Selection
-                if (position >= 0 && position < storageRoots.size()) {
-                    StorageVolumeHelper.StorageItem selectedStorage = storageRoots.get(position);
-                    if (selectedStorage.rootFile != null && selectedStorage.rootFile.exists()) {
-                        currentDir = selectedStorage.rootFile;
-                        updateFileList();
-                    } else {
-                        Toast.makeText(this, "Storage location unavailable", Toast.LENGTH_SHORT).show();
-                    }
-                }
-            } else {
-                // Directory browsing
-                FileAdapter adapter = (FileAdapter) listView.getAdapter();
-                File selected = adapter.getItem(position);
+        setupAds();
+    }
 
-                if (selected == null) { // Go Back
-                    goBack();
-                } else if (selected.isDirectory()) {
-                    currentDir = selected;
-                    updateFileList();
-                } else {
-                    Intent resultIntent = new Intent();
-                    resultIntent.setData(Uri.fromFile(selected));
-                    setResult(Activity.RESULT_OK, resultIntent);
-                    finish();
-                }
+    private void configureListViewForTv() {
+        listView.setFocusable(true);
+        listView.setFocusableInTouchMode(false);
+        listView.setItemsCanFocus(false);
+        listView.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        listView.setSelector(createGoldenListSelector());
+        listView.setDrawSelectorOnTop(true);
+
+        listView.setOnFocusChangeListener((v, hasFocus) -> {
+            if (hasFocus && listView.getCount() > 0
+                && listView.getSelectedItemPosition() == AdapterView.INVALID_POSITION) {
+                listView.setSelection(0);
             }
         });
 
-        setupAds();
+        // Covers gamepad/Bluetooth remotes that send BUTTON_A; DPAD_CENTER & ENTER work natively
+        listView.setOnKeyListener((v, keyCode, event) -> {
+            if (event.getAction() == KeyEvent.ACTION_UP && keyCode == KeyEvent.KEYCODE_BUTTON_A) {
+                int pos = listView.getSelectedItemPosition();
+                if (pos != AdapterView.INVALID_POSITION && pos < listView.getCount()) {
+                    listView.performItemClick(listView.getSelectedView(), pos, listView.getItemIdAtPosition(pos));
+                    return true;
+                }
+            }
+            return false;
+        });
+    }
+
+    private StateListDrawable createGoldenListSelector() {
+        int strokePx = dpToPx(3);
+        float radiusPx = dpToPx(8);
+
+        GradientDrawable focused = new GradientDrawable();
+        focused.setColor(Color.parseColor("#26FFD700"));
+        focused.setStroke(strokePx, Color.parseColor("#FFD700"));
+        focused.setCornerRadius(radiusPx);
+
+        GradientDrawable pressed = new GradientDrawable();
+        pressed.setColor(Color.parseColor("#40FFD700"));
+        pressed.setStroke(strokePx, Color.parseColor("#FFD700"));
+        pressed.setCornerRadius(radiusPx);
+
+        GradientDrawable normal = new GradientDrawable();
+        normal.setColor(Color.TRANSPARENT);
+
+        StateListDrawable selector = new StateListDrawable();
+        selector.addState(new int[]{android.R.attr.state_pressed}, pressed);
+        selector.addState(new int[]{android.R.attr.state_focused}, focused);
+        selector.addState(new int[]{android.R.attr.state_selected}, focused);
+        selector.addState(new int[]{android.R.attr.state_activated}, focused);
+        selector.addState(new int[]{}, normal);
+        return selector;
+    }
+
+    private int dpToPx(int dp) {
+        return Math.round(dp * getResources().getDisplayMetrics().density);
+    }
+
+    private void focusListAtTop() {
+        listView.post(() -> {
+            if (listView.getCount() > 0) {
+                listView.setSelection(0);
+            }
+            listView.requestFocus();
+        });
     }
 
     private void openSafPicker() {
         try {
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                    | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
             startActivityForResult(intent, REQUEST_CODE_SAF_PICK);
         } catch (Exception e) {
             Toast.makeText(this, "SAF picker not supported", Toast.LENGTH_SHORT).show();
@@ -144,8 +220,8 @@ public class FilePickerActivity extends AppCompatActivity {
             if (uri != null) {
                 try {
                     getContentResolver().takePersistableUriPermission(
-                            uri,
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                     );
                     Toast.makeText(this, "USB Storage Access Granted!", Toast.LENGTH_SHORT).show();
                 } catch (Exception ignored) {}
@@ -163,6 +239,7 @@ public class FilePickerActivity extends AppCompatActivity {
         storageRoots = StorageVolumeHelper.getStorageVolumes(this);
         StorageAdapter adapter = new StorageAdapter(this, storageRoots);
         listView.setAdapter(adapter);
+        focusListAtTop();
     }
 
     private void updateFileList() {
@@ -213,6 +290,7 @@ public class FilePickerActivity extends AppCompatActivity {
 
         FileAdapter adapter = new FileAdapter(this, filteredList);
         listView.setAdapter(adapter);
+        focusListAtTop();
     }
 
     private void goBack() {
@@ -269,25 +347,9 @@ public class FilePickerActivity extends AppCompatActivity {
                 view = inflater.inflate(R.layout.item_file_manager, parent, false);
             }
 
-            view.setBackgroundResource(R.drawable.golden_focus_selector);
-            view.setFocusable(true);
-            view.setOnClickListener(v -> {
-                if (parent instanceof ListView) {
-                    ListView lv = (ListView) parent;
-                    if (lv.getOnItemClickListener() != null) {
-                        lv.getOnItemClickListener().onItemClick(lv, v, position, getItemId(position));
-                    }
-                }
-            });
-            view.setOnLongClickListener(v -> {
-                if (parent instanceof ListView) {
-                    ListView lv = (ListView) parent;
-                    if (lv.getOnItemLongClickListener() != null) {
-                        return lv.getOnItemLongClickListener().onItemLongClick(lv, v, position, getItemId(position));
-                    }
-                }
-                return false;
-            });
+            // Let ListView own focus, selection, and click/long-click events
+            view.setFocusable(false);
+            view.setClickable(false);
 
             TextView iconView = view.findViewById(R.id.item_icon);
             TextView titleView = view.findViewById(R.id.item_title);
@@ -344,25 +406,9 @@ public class FilePickerActivity extends AppCompatActivity {
                 view = inflater.inflate(R.layout.item_file_manager, parent, false);
             }
 
-            view.setBackgroundResource(R.drawable.golden_focus_selector);
-            view.setFocusable(true);
-            view.setOnClickListener(v -> {
-                if (parent instanceof ListView) {
-                    ListView lv = (ListView) parent;
-                    if (lv.getOnItemClickListener() != null) {
-                        lv.getOnItemClickListener().onItemClick(lv, v, position, getItemId(position));
-                    }
-                }
-            });
-            view.setOnLongClickListener(v -> {
-                if (parent instanceof ListView) {
-                    ListView lv = (ListView) parent;
-                    if (lv.getOnItemLongClickListener() != null) {
-                        return lv.getOnItemLongClickListener().onItemLongClick(lv, v, position, getItemId(position));
-                    }
-                }
-                return false;
-            });
+            // Let ListView own focus, selection, and click/long-click events
+            view.setFocusable(false);
+            view.setClickable(false);
 
             TextView iconView = view.findViewById(R.id.item_icon);
             TextView titleView = view.findViewById(R.id.item_title);
@@ -402,11 +448,14 @@ public class FilePickerActivity extends AppCompatActivity {
         FrameLayout adContainer = findViewById(R.id.ad_container);
 
         if (adContainer != null) {
+            adContainer.setFocusable(false);
+            adContainer.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
             if (!TxVerify.isPremium(this)) {
                 Banner banner = new Banner(this);
+                banner.setFocusable(false);
                 FrameLayout.LayoutParams bannerParams = new FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.WRAP_CONTENT,
-                        FrameLayout.LayoutParams.WRAP_CONTENT
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT
                 );
                 bannerParams.gravity = Gravity.CENTER;
                 banner.setLayoutParams(bannerParams);
@@ -417,5 +466,4 @@ public class FilePickerActivity extends AppCompatActivity {
             }
         }
     }
-
 }

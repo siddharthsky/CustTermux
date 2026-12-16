@@ -6,6 +6,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.hardware.usb.UsbManager;
 import android.net.Uri;
 import android.os.Bundle;
@@ -13,10 +15,12 @@ import android.provider.Settings;
 import android.text.format.Formatter;
 import android.util.Log;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.MimeTypeMap;
+import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
@@ -80,6 +84,11 @@ public class FileManagerActivity extends AppCompatActivity {
         btnRefreshDrives.setBackgroundResource(R.drawable.golden_focus_selector);
         btnSafPicker.setBackgroundResource(R.drawable.golden_focus_selector);
         btnNewFolder.setBackgroundResource(R.drawable.golden_focus_selector);
+        btnRefreshDrives.setFocusable(true);
+        btnSafPicker.setFocusable(true);
+        btnNewFolder.setFocusable(true);
+
+        configureListViewForTv();
 
         btnRefreshDrives.setOnClickListener(v -> {
             Toast.makeText(this, "Scanning USB & Storage Drives...", Toast.LENGTH_SHORT).show();
@@ -87,14 +96,10 @@ public class FileManagerActivity extends AppCompatActivity {
         });
 
         btnSafPicker.setOnClickListener(v -> openSafPicker());
-
         btnNewFolder.setOnClickListener(v -> showNewFolderDialog());
-
-        showRootMenu();
 
         listView.setOnItemClickListener((parent, view, position, id) -> {
             if (currentDir == null) {
-                // In Root Storage Menu
                 if (position >= 0 && position < storageRoots.size()) {
                     StorageVolumeHelper.StorageItem selectedStorage = storageRoots.get(position);
                     if (selectedStorage.rootFile != null && selectedStorage.rootFile.exists()) {
@@ -107,8 +112,9 @@ public class FileManagerActivity extends AppCompatActivity {
                     }
                 }
             } else {
-                // Inside Directory
+                if (!(listView.getAdapter() instanceof FileAdapter)) return;
                 FileAdapter adapter = (FileAdapter) listView.getAdapter();
+                if (position < 0 || position >= adapter.getCount()) return;
                 File selected = adapter.getItem(position);
 
                 if (selected == null) {
@@ -129,7 +135,9 @@ public class FileManagerActivity extends AppCompatActivity {
                     showStorageOptions(selectedStorage);
                 }
             } else {
+                if (!(listView.getAdapter() instanceof FileAdapter)) return false;
                 FileAdapter adapter = (FileAdapter) listView.getAdapter();
+                if (position < 0 || position >= adapter.getCount()) return false;
                 File selected = adapter.getItem(position);
                 if (selected != null) {
                     showFileOptions(selected);
@@ -138,8 +146,75 @@ public class FileManagerActivity extends AppCompatActivity {
             return true;
         });
 
+        showRootMenu();
         registerUsbReceiver();
         setupAds();
+    }
+
+    private void configureListViewForTv() {
+        listView.setFocusable(true);
+        listView.setFocusableInTouchMode(false);
+        listView.setItemsCanFocus(false);
+        listView.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        listView.setSelector(createGoldenListSelector());
+        listView.setDrawSelectorOnTop(true);
+
+        listView.setOnFocusChangeListener((v, hasFocus) -> {
+            if (hasFocus && listView.getCount() > 0
+                && listView.getSelectedItemPosition() == AdapterView.INVALID_POSITION) {
+                listView.setSelection(0);
+            }
+        });
+
+        listView.setOnKeyListener((v, keyCode, event) -> {
+            if (event.getAction() == KeyEvent.ACTION_UP && keyCode == KeyEvent.KEYCODE_BUTTON_A) {
+                int pos = listView.getSelectedItemPosition();
+                if (pos != AdapterView.INVALID_POSITION && pos < listView.getCount()) {
+                    listView.performItemClick(listView.getSelectedView(), pos, listView.getItemIdAtPosition(pos));
+                    return true;
+                }
+            }
+            return false;
+        });
+    }
+
+    private StateListDrawable createGoldenListSelector() {
+        int strokePx = dpToPx(3);
+        float radiusPx = dpToPx(8);
+
+        GradientDrawable focused = new GradientDrawable();
+        focused.setColor(Color.parseColor("#26FFD700"));
+        focused.setStroke(strokePx, Color.parseColor("#FFD700"));
+        focused.setCornerRadius(radiusPx);
+
+        GradientDrawable pressed = new GradientDrawable();
+        pressed.setColor(Color.parseColor("#40FFD700"));
+        pressed.setStroke(strokePx, Color.parseColor("#FFD700"));
+        pressed.setCornerRadius(radiusPx);
+
+        GradientDrawable normal = new GradientDrawable();
+        normal.setColor(Color.TRANSPARENT);
+
+        StateListDrawable selector = new StateListDrawable();
+        selector.addState(new int[]{android.R.attr.state_pressed}, pressed);
+        selector.addState(new int[]{android.R.attr.state_focused}, focused);
+        selector.addState(new int[]{android.R.attr.state_selected}, focused);
+        selector.addState(new int[]{android.R.attr.state_activated}, focused);
+        selector.addState(new int[]{}, normal);
+        return selector;
+    }
+
+    private int dpToPx(int dp) {
+        return Math.round(dp * getResources().getDisplayMetrics().density);
+    }
+
+    private void focusListAtTop() {
+        listView.post(() -> {
+            if (listView.getCount() > 0) {
+                listView.setSelection(0);
+            }
+            listView.requestFocus();
+        });
     }
 
     @Override
@@ -172,8 +247,8 @@ public class FileManagerActivity extends AppCompatActivity {
                 if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(action) || Intent.ACTION_MEDIA_MOUNTED.equals(action)) {
                     Toast.makeText(FileManagerActivity.this, "🔌 USB Storage Connected", Toast.LENGTH_SHORT).show();
                 } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(action)
-                        || Intent.ACTION_MEDIA_UNMOUNTED.equals(action)
-                        || Intent.ACTION_MEDIA_REMOVED.equals(action)) {
+                    || Intent.ACTION_MEDIA_UNMOUNTED.equals(action)
+                    || Intent.ACTION_MEDIA_REMOVED.equals(action)) {
                     Toast.makeText(FileManagerActivity.this, "🔌 USB Storage Disconnected", Toast.LENGTH_SHORT).show();
                 }
                 if (currentDir == null) {
@@ -194,8 +269,8 @@ public class FileManagerActivity extends AppCompatActivity {
         try {
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                    | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
             startActivityForResult(intent, REQUEST_CODE_SAF_PICK);
         } catch (Exception e) {
             Toast.makeText(this, "Storage Access Framework picker not available", Toast.LENGTH_SHORT).show();
@@ -210,8 +285,8 @@ public class FileManagerActivity extends AppCompatActivity {
             if (uri != null) {
                 try {
                     getContentResolver().takePersistableUriPermission(
-                            uri,
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                     );
                     Toast.makeText(this, "USB Storage Access Granted!", Toast.LENGTH_SHORT).show();
                 } catch (Exception e) {
@@ -232,6 +307,7 @@ public class FileManagerActivity extends AppCompatActivity {
         storageRoots = StorageVolumeHelper.getStorageVolumes(this);
         StorageAdapter adapter = new StorageAdapter(this, storageRoots);
         listView.setAdapter(adapter);
+        focusListAtTop();
     }
 
     private void updateFileList() {
@@ -274,6 +350,7 @@ public class FileManagerActivity extends AppCompatActivity {
         FileAdapter adapter = new FileAdapter(this, filteredList);
         listView.setAdapter(adapter);
         updateToolbar();
+        focusListAtTop();
     }
 
     private void showStorageOptions(StorageVolumeHelper.StorageItem storageItem) {
@@ -287,60 +364,60 @@ public class FileManagerActivity extends AppCompatActivity {
         }
 
         new AlertDialog.Builder(this, R.style.GoldenFocusDialogTheme)
-                .setTitle(storageItem.title)
-                .setItems(options, (dialog, which) -> {
-                    if (which == 0) {
-                        if (storageItem.rootFile != null && storageItem.rootFile.exists()) {
-                            currentDir = storageItem.rootFile;
-                            updateFileList();
-                        }
-                    } else if (which == 1) {
-                        if (storageItem.isSaf && storageItem.safUri != null) {
-                            try {
-                                getContentResolver().releasePersistableUriPermission(
-                                        storageItem.safUri,
-                                        Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                                );
-                                Toast.makeText(this, "SAF Access Revoked", Toast.LENGTH_SHORT).show();
-                            } catch (Exception ignored) {}
-                            showRootMenu();
-                        } else {
-                            showRootMenu();
-                        }
-                    } else if (which == 2) {
-                        try {
-                            startActivity(new Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS));
-                        } catch (Exception e) {
-                            Toast.makeText(this, "Storage settings not available", Toast.LENGTH_SHORT).show();
-                        }
+            .setTitle(storageItem.title)
+            .setItems(options, (dialog, which) -> {
+                if (which == 0) {
+                    if (storageItem.rootFile != null && storageItem.rootFile.exists()) {
+                        currentDir = storageItem.rootFile;
+                        updateFileList();
                     }
-                }).show();
+                } else if (which == 1) {
+                    if (storageItem.isSaf && storageItem.safUri != null) {
+                        try {
+                            getContentResolver().releasePersistableUriPermission(
+                                storageItem.safUri,
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                            );
+                            Toast.makeText(this, "SAF Access Revoked", Toast.LENGTH_SHORT).show();
+                        } catch (Exception ignored) {}
+                        showRootMenu();
+                    } else {
+                        showRootMenu();
+                    }
+                } else if (which == 2) {
+                    try {
+                        startActivity(new Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS));
+                    } catch (Exception e) {
+                        Toast.makeText(this, "Storage settings not available", Toast.LENGTH_SHORT).show();
+                    }
+                }
+            }).show();
     }
 
     private void showFileOptions(File file) {
         String[] options = {"Copy", "Move", "Delete", "Rename"};
         new AlertDialog.Builder(this, R.style.GoldenFocusDialogTheme)
-                .setTitle(file.getName())
-                .setItems(options, (dialog, which) -> {
-                    switch (which) {
-                        case 0: // Copy
-                            clipboardFile = file;
-                            isMoveOperation = false;
-                            updateToolbar();
-                            break;
-                        case 1: // Move
-                            clipboardFile = file;
-                            isMoveOperation = true;
-                            updateToolbar();
-                            break;
-                        case 2: // Delete
-                            confirmDelete(file);
-                            break;
-                        case 3: // Rename
-                            showRenameDialog(file);
-                            break;
-                    }
-                }).show();
+            .setTitle(file.getName())
+            .setItems(options, (dialog, which) -> {
+                switch (which) {
+                    case 0: // Copy
+                        clipboardFile = file;
+                        isMoveOperation = false;
+                        updateToolbar();
+                        break;
+                    case 1: // Move
+                        clipboardFile = file;
+                        isMoveOperation = true;
+                        updateToolbar();
+                        break;
+                    case 2: // Delete
+                        confirmDelete(file);
+                        break;
+                    case 3: // Rename
+                        showRenameDialog(file);
+                        break;
+                }
+            }).show();
     }
 
     private void showNewFolderDialog() {
@@ -379,6 +456,8 @@ public class FileManagerActivity extends AppCompatActivity {
             View btnCancel = findViewById(R.id.btnCancel);
             btnPaste.setBackgroundResource(R.drawable.golden_focus_selector);
             btnCancel.setBackgroundResource(R.drawable.golden_focus_selector);
+            btnPaste.setFocusable(true);
+            btnCancel.setFocusable(true);
             btnPaste.setOnClickListener(v -> performPaste());
             btnCancel.setOnClickListener(v -> {
                 clipboardFile = null;
@@ -436,16 +515,16 @@ public class FileManagerActivity extends AppCompatActivity {
 
     private void confirmDelete(File file) {
         new AlertDialog.Builder(this, R.style.GoldenFocusDialogTheme)
-                .setMessage("Delete " + file.getName() + "?")
-                .setPositiveButton("Delete", (d, w) -> {
-                    if (deleteRecursive(file)) {
-                        updateFileList();
-                    } else {
-                        Toast.makeText(this, "Delete failed", Toast.LENGTH_SHORT).show();
-                    }
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
+            .setMessage("Delete " + file.getName() + "?")
+            .setPositiveButton("Delete", (d, w) -> {
+                if (deleteRecursive(file)) {
+                    updateFileList();
+                } else {
+                    Toast.makeText(this, "Delete failed", Toast.LENGTH_SHORT).show();
+                }
+            })
+            .setNegativeButton("Cancel", null)
+            .show();
     }
 
     private boolean deleteRecursive(File fileOrDirectory) {
@@ -493,9 +572,9 @@ public class FileManagerActivity extends AppCompatActivity {
         try {
             Intent intent = new Intent(Intent.ACTION_VIEW);
             Uri uri = FileProvider.getUriForFile(
-                    this,
-                    "com.termux.fileprovider",
-                    file
+                this,
+                "com.termux.fileprovider",
+                file
             );
             String mimeType = getMimeType(file);
             intent.setDataAndType(uri, mimeType);
@@ -533,7 +612,6 @@ public class FileManagerActivity extends AppCompatActivity {
         String currentPath = currentDir.getAbsolutePath();
         File parent = currentDir.getParentFile();
 
-        // Check if current is root of any storage item
         boolean isStorageRoot = false;
         for (StorageVolumeHelper.StorageItem item : storageRoots) {
             if (item.rootFile != null && currentPath.equalsIgnoreCase(item.rootFile.getAbsolutePath())) {
@@ -575,25 +653,9 @@ public class FileManagerActivity extends AppCompatActivity {
                 view = inflater.inflate(R.layout.item_file_manager, parent, false);
             }
 
-            view.setBackgroundResource(R.drawable.golden_focus_selector);
-            view.setFocusable(true);
-            view.setOnClickListener(v -> {
-                if (parent instanceof ListView) {
-                    ListView lv = (ListView) parent;
-                    if (lv.getOnItemClickListener() != null) {
-                        lv.getOnItemClickListener().onItemClick(lv, v, position, getItemId(position));
-                    }
-                }
-            });
-            view.setOnLongClickListener(v -> {
-                if (parent instanceof ListView) {
-                    ListView lv = (ListView) parent;
-                    if (lv.getOnItemLongClickListener() != null) {
-                        return lv.getOnItemLongClickListener().onItemLongClick(lv, v, position, getItemId(position));
-                    }
-                }
-                return false;
-            });
+            // Let ListView own focus, selection, and click/long-click events
+            view.setFocusable(false);
+            view.setClickable(false);
 
             TextView iconView = view.findViewById(R.id.item_icon);
             TextView titleView = view.findViewById(R.id.item_title);
@@ -649,25 +711,9 @@ public class FileManagerActivity extends AppCompatActivity {
                 view = inflater.inflate(R.layout.item_file_manager, parent, false);
             }
 
-            view.setBackgroundResource(R.drawable.golden_focus_selector);
-            view.setFocusable(true);
-            view.setOnClickListener(v -> {
-                if (parent instanceof ListView) {
-                    ListView lv = (ListView) parent;
-                    if (lv.getOnItemClickListener() != null) {
-                        lv.getOnItemClickListener().onItemClick(lv, v, position, getItemId(position));
-                    }
-                }
-            });
-            view.setOnLongClickListener(v -> {
-                if (parent instanceof ListView) {
-                    ListView lv = (ListView) parent;
-                    if (lv.getOnItemLongClickListener() != null) {
-                        return lv.getOnItemLongClickListener().onItemLongClick(lv, v, position, getItemId(position));
-                    }
-                }
-                return false;
-            });
+            // Let ListView own focus, selection, and click/long-click events
+            view.setFocusable(false);
+            view.setClickable(false);
 
             TextView iconView = view.findViewById(R.id.item_icon);
             TextView titleView = view.findViewById(R.id.item_title);
@@ -717,11 +763,14 @@ public class FileManagerActivity extends AppCompatActivity {
         FrameLayout adContainer = findViewById(R.id.ad_container);
 
         if (adContainer != null) {
+            adContainer.setFocusable(false);
+            adContainer.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
             if (!TxVerify.isPremium(this)) {
                 Banner banner = new Banner(this);
+                banner.setFocusable(false);
                 FrameLayout.LayoutParams bannerParams = new FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.WRAP_CONTENT,
-                        FrameLayout.LayoutParams.WRAP_CONTENT
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT
                 );
                 bannerParams.gravity = Gravity.CENTER;
                 banner.setLayoutParams(bannerParams);
@@ -732,5 +781,4 @@ public class FileManagerActivity extends AppCompatActivity {
             }
         }
     }
-
 }

@@ -3,6 +3,8 @@ import com.termux.sky.filehandlers.FilePickerActivity;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
@@ -20,6 +22,7 @@ import android.text.TextUtils;
 import android.util.Log;
 import android.util.Patterns;
 import android.view.ContextThemeWrapper;
+import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
@@ -41,10 +44,13 @@ import androidx.core.content.ContextCompat;
 import androidx.recyclerview.widget.*;
 
 import com.termux.R;
+import com.termux.sky.TxUtils;
 import com.termux.sky.play_master.PointerWebViewActivity;
 import com.termux.sky.plugin_parser.PlugDRM;
 import com.termux.sky.filehandlers.FilePickerActivity;
 import com.termux.sky.play_master.GenericWebActivity;
+import android.view.Gravity;
+import android.widget.ImageView;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -692,20 +698,85 @@ public class PluginManagerActivity extends AppCompatActivity {
     }
 
     private void loginPlugin(Plugin plugin, int position) {
+        if (plugin == null || plugin.login_url == null) return;
 
-        new AlertDialog.Builder(this, R.style.GoldenFocusDialogTheme)
-            .setTitle("Open Login Web Page?")
-            .setMessage("URL: " + plugin.login_url)
-            .setPositiveButton("Open", (d, w) -> {
+        String originalUrl = plugin.login_url;
+        String targetUrl = originalUrl;
+        String localIp = TxUtils.getLocalIpAddress(this);
 
+        if (localIp != null && !localIp.isEmpty()) {
+            targetUrl = targetUrl.replace("localhost", localIp).replace("127.0.0.1", localIp);
+        }
+
+        View dialogView = LayoutInflater.from(this).inflate(R.layout.dialog_plugin_login, null);
+
+        TextView tvSubtitle = dialogView.findViewById(R.id.tv_login_dialog_subtitle);
+        TextView tvUrl = dialogView.findViewById(R.id.tv_login_url);
+        Button btnCopyUrl = dialogView.findViewById(R.id.btn_copy_login_url);
+
+        View containerQrSection = dialogView.findViewById(R.id.container_qr_section);
+        ImageView imgQr = dialogView.findViewById(R.id.img_login_qr);
+
+        Button btnCancel = dialogView.findViewById(R.id.btn_cancel_login);
+        Button btnOpenWeb = dialogView.findViewById(R.id.btn_open_login_web);
+
+        boolean isTv = TxUtils.isTVDevice(this);
+
+        if (tvSubtitle != null) {
+            String pluginTitle = (plugin.title != null && !plugin.title.isEmpty()) ? plugin.title : "Plugin";
+            if (isTv) {
+                tvSubtitle.setText("Login to " + pluginTitle + " via web page or mobile QR code");
+            } else {
+                tvSubtitle.setText("Login to " + pluginTitle + " via web page");
+            }
+        }
+
+        if (tvUrl != null) {
+            tvUrl.setText(originalUrl);
+        }
+
+        if (btnCopyUrl != null) {
+            btnCopyUrl.setOnClickListener(v -> {
+                ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (clipboard != null) {
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Login URL", originalUrl));
+                    Toast.makeText(this, "Login URL copied to clipboard", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+
+        if (containerQrSection != null) {
+            containerQrSection.setVisibility(isTv ? View.VISIBLE : View.GONE);
+        }
+
+        if (isTv && imgQr != null) {
+            float density = getResources().getDisplayMetrics().density;
+            int qrSizePx = (int) (180 * density);
+            android.graphics.Bitmap qrBitmap = TxUtils.generateQrCode(targetUrl, qrSizePx);
+            if (qrBitmap != null) {
+                imgQr.setImageBitmap(qrBitmap);
+            }
+        }
+
+        AlertDialog dialog = new AlertDialog.Builder(this, R.style.GoldenFocusDialogTheme)
+                .setView(dialogView)
+                .create();
+
+        if (btnCancel != null) {
+            btnCancel.setOnClickListener(v -> dialog.dismiss());
+        }
+
+        if (btnOpenWeb != null) {
+            btnOpenWeb.setOnClickListener(v -> {
+                dialog.dismiss();
                 Intent intent = new Intent(this, WebViewLoginActivity.class);
-//                Intent intent = new Intent(this, VirtualMouseWebViewActivity.class);
-                intent.putExtra("url", plugin.login_url);
+                intent.putExtra("url", originalUrl);
                 startActivity(intent);
+            });
+            btnOpenWeb.requestFocus();
+        }
 
-            })
-            .setNegativeButton("Cancel", null)
-            .show();
+        dialog.show();
     }
 
     private void updatePlugin(Plugin plugin, int position) {

@@ -98,6 +98,9 @@ import javax.net.ssl.X509TrustManager;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.Arrays;
+import java.util.Collections;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
 import android.provider.OpenableColumns;
 import android.database.Cursor;
 
@@ -151,6 +154,87 @@ public class TxUtils {
             Log.e("TxUtils", "Error checking TV device status", e);
         }
         return false;
+    }
+
+    public static String getLocalIpAddress(Context context) {
+        if (context != null) {
+            try {
+                android.net.wifi.WifiManager wifiManager = (android.net.wifi.WifiManager)
+                        context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                if (wifiManager != null && wifiManager.isWifiEnabled()) {
+                    android.net.wifi.WifiInfo wifiInfo = wifiManager.getConnectionInfo();
+                    if (wifiInfo != null) {
+                        int ipInt = wifiInfo.getIpAddress();
+                        if (ipInt != 0) {
+                            return String.format(Locale.US, "%d.%d.%d.%d",
+                                    (ipInt & 0xff),
+                                    (ipInt >> 8 & 0xff),
+                                    (ipInt >> 16 & 0xff),
+                                    (ipInt >> 24 & 0xff));
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        try {
+            List<NetworkInterface> interfaces = Collections.list(NetworkInterface.getNetworkInterfaces());
+            for (NetworkInterface intf : interfaces) {
+                if (!intf.isUp() || intf.isLoopback()) continue;
+                String name = intf.getName().toLowerCase(Locale.US);
+                if (name.startsWith("wlan") || name.startsWith("eth") || name.startsWith("en") || name.startsWith("ap")) {
+                    List<InetAddress> addrs = Collections.list(intf.getInetAddresses());
+                    for (InetAddress addr : addrs) {
+                        if (!addr.isLoopbackAddress()) {
+                            String sAddr = addr.getHostAddress();
+                            if (sAddr != null && sAddr.indexOf(':') < 0) {
+                                return sAddr;
+                            }
+                        }
+                    }
+                }
+            }
+
+            for (NetworkInterface intf : interfaces) {
+                if (!intf.isUp() || intf.isLoopback()) continue;
+                List<InetAddress> addrs = Collections.list(intf.getInetAddresses());
+                for (InetAddress addr : addrs) {
+                    if (!addr.isLoopbackAddress()) {
+                        String sAddr = addr.getHostAddress();
+                        if (sAddr != null && sAddr.indexOf(':') < 0) {
+                            return sAddr;
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        return null;
+    }
+
+    public static android.graphics.Bitmap generateQrCode(String text, int sizePx) {
+        if (text == null || text.trim().isEmpty()) return null;
+        try {
+            com.google.zxing.qrcode.QRCodeWriter writer = new com.google.zxing.qrcode.QRCodeWriter();
+            com.google.zxing.common.BitMatrix bitMatrix = writer.encode(
+                    text,
+                    com.google.zxing.BarcodeFormat.QR_CODE,
+                    sizePx,
+                    sizePx
+            );
+            android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(sizePx, sizePx, android.graphics.Bitmap.Config.ARGB_8888);
+            for (int x = 0; x < sizePx; x++) {
+                for (int y = 0; y < sizePx; y++) {
+                    bitmap.setPixel(x, y, bitMatrix.get(x, y) ? Color.BLACK : Color.WHITE);
+                }
+            }
+            return bitmap;
+        } catch (Exception e) {
+            Log.e("TxUtils", "Error generating QR code", e);
+            return null;
+        }
     }
 
     public static void showCustomToast(Context context, String message) {
