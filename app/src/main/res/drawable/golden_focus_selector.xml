@@ -8,6 +8,22 @@
         </shape>
     </item>
 
+    <item android:state_selected="true">
+        <shape>
+            <solid android:color="#22FFFFFF"/>
+            <stroke android:width="3dp" android:color="#FFD700" />
+            <corners android:radius="4dp" />
+        </shape>
+    </item>
+
+    <item android:state_activated="true">
+        <shape>
+            <solid android:color="#22FFFFFF"/>
+            <stroke android:width="3dp" android:color="#FFD700" />
+            <corners android:radius="4dp" />
+        </shape>
+    </item>
+
     <item android:state_pressed="true">
         <shape>
             <solid android:color="#44FFFFFF"/>

@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="horizontal"
+    android:gravity="center_vertical"
+    android:background="@drawable/bg_premium_card"
+    android:padding="10dp"
+    android:layout_marginBottom="8dp">
+
+    <CheckBox
+        android:id="@+id/chk_custom_epg_enable"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:focusable="true" />
+
+    <TextView
+        android:id="@+id/tv_custom_epg_url"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:textColor="#FFFFFF"
+        android:textSize="13sp"
+        android:layout_marginStart="4dp"
+        android:layout_marginEnd="8dp"
+        tools:text="https://example.com/custom_epg.xml" />
+
+    <Button
+        android:id="@+id/btn_delete_custom_epg"
+        android:layout_width="wrap_content"
+        android:layout_height="36dp"
+        android:minHeight="0dp"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:text="Delete"
+        android:textColor="#EF4444"
+        android:textSize="12sp"
+        android:background="@drawable/golden_focus_selector"
+        android:textAllCaps="false"
+        android:focusable="true" />
+
+</LinearLayout>

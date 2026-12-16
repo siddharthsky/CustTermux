@@ -5,8 +5,13 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.ConnectivityManager;
+import android.net.LinkAddress;
+import android.net.LinkProperties;
+import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkInfo;
+import java.net.Inet4Address;
+import java.net.InetAddress;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -61,8 +66,17 @@ public class DrmActivationService extends Service {
     private int targetPort = 8180;
     private String targetPlaylistUrl = "";
     
-    // Toggle this to true to use minimal resources (no video/audio rendering)
-    private boolean useNoOpRenderers = true;
+    public enum ActivationMode {
+        ORIGINAL_FULL_PLAYBACK,      // Option 0: Original standard ExoPlayer behavior
+        ULTRA_FAST_MINIMAL_BUFFER,   // Option 1: Fast registration (0.5s buffer + lowest quality + muted + stops instantly)
+        MANIFEST_AND_DRM_ONLY        // Option 2: No A/V chunk downloads (Manifest & DRM license request only)
+    }
+
+    // SELECT YOUR DESIRED MODE HERE:
+    private ActivationMode currentActivationMode = ActivationMode.ULTRA_FAST_MINIMAL_BUFFER;
+
+    // FORCE DRM CHECK (Set to true to bypass 30-min cache & IP check, forcing activation every time):
+    private boolean forceDrmCheck = false;
 
 
     private interface PlaybackCallback {
@@ -102,36 +116,33 @@ public class DrmActivationService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         Log.d(TAG, "Service started. Sequence initiated.");
 
-        boolean forceActivation = intent != null && intent.getBooleanExtra("force", false);
+        boolean forceActivation = (intent != null && intent.getBooleanExtra("force", false)) || forceDrmCheck;
         if (intent != null) {
             targetPort = intent.getIntExtra("port", 8180);
-
-            if (intent.getBooleanExtra("toast", false)) {
-                Toast.makeText(this, "Activating playlist : " + targetPort, Toast.LENGTH_SHORT).show();
-            }
         }
 
         SharedPreferences prefs = getSharedPreferences("port_" + targetPort, Context.MODE_PRIVATE);
         String savedIp = prefs.getString("drm_last_ip", "");
         boolean ipChanged = !isSavedIpStillValid(savedIp);
 
+        long lastActivationTime = prefs.getLong("drm_activation_timestamp", 0L);
+        long currentTime = System.currentTimeMillis();
+        long thirtyMinutesMs = 30 * 60 * 1000L;
+        boolean isExpired = (currentTime - lastActivationTime) > thirtyMinutesMs;
 
-        int savedFormat = prefs.getInt("ch_0_working_format", -999);
-        boolean hasSavedWorkingConfig = savedFormat != -999 && prefs.contains("ch_0_working_is_widevine");
-
-        if (!forceActivation && !ipChanged && hasSavedWorkingConfig) {
+        if (!forceActivation && !ipChanged && !isExpired) {
             Log.d(TAG, "========================================================");
             Log.d(TAG, " [SKIPPED] DRM Activation skipped.");
-            Log.d(TAG, " Reason: Valid working config already saved (format=" + savedFormat + ", IP=" + savedIp + ").");
+            Log.d(TAG, " Reason: Already activated on current IP within last 30 minutes (IP=" + savedIp + ", age=" + ((currentTime - lastActivationTime) / 60000) + " mins).");
             Log.d(TAG, "========================================================");
             stopForeground(true);
             stopSelf();
             return START_NOT_STICKY;
         } else {
             StringBuilder reason = new StringBuilder();
-            if (forceActivation) reason.append("Force flag requested; ");
+            if (forceActivation) reason.append("Force flag requested (Intent extra or forceDrmCheck variable); ");
             if (ipChanged) reason.append("IP address changed or invalid (saved: ").append(savedIp).append("); ");
-            if (!hasSavedWorkingConfig) reason.append("No saved working config found; ");
+            if (isExpired) reason.append("30-min activation timeout expired (last active: ").append(lastActivationTime == 0L ? "never" : ((currentTime - lastActivationTime) / 60000) + " mins ago").append("); ");
 
             Log.d(TAG, "========================================================");
             Log.d(TAG, " [STARTED] DRM Activation required.");
@@ -383,17 +394,33 @@ public class DrmActivationService extends Service {
 
         releasePlayer();
 
-        if (useNoOpRenderers) {
-            androidx.media3.exoplayer.RenderersFactory noOpRenderersFactory =
-                (handler, videoListener, audioListener, textOutput, metadataOutput) ->
-                    new androidx.media3.exoplayer.Renderer[0];
-            player = new ExoPlayer.Builder(this)
-                .setRenderersFactory(noOpRenderersFactory)
+        ExoPlayer.Builder playerBuilder = new ExoPlayer.Builder(this);
+
+        if (currentActivationMode == ActivationMode.ULTRA_FAST_MINIMAL_BUFFER) {
+            // Set minimal buffer durations (500ms min, 1000ms max) to save data & RAM
+            androidx.media3.exoplayer.DefaultLoadControl loadControl = new androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                .setBufferDurationsMs(1000, 1500, 500, 1000)
                 .build();
-        } else {
-            player = new ExoPlayer.Builder(this).build();
-            player.setVolume(0f);
+            playerBuilder.setLoadControl(loadControl);
         }
+
+        player = playerBuilder.build();
+        player.setVolume(0f); // Mute audio completely
+
+        androidx.media3.common.TrackSelectionParameters.Builder trackParams = player.getTrackSelectionParameters().buildUpon();
+
+        if (currentActivationMode == ActivationMode.MANIFEST_AND_DRM_ONLY) {
+            // Disables A/V stream downloads entirely (Manifest & DRM key fetch only)
+            trackParams.setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true);
+            trackParams.setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true);
+        } else if (currentActivationMode == ActivationMode.ULTRA_FAST_MINIMAL_BUFFER) {
+            // Forces lowest resolution & bitrate (320x240, 100kbps) to download absolute minimal data for server registration
+            trackParams.setMaxVideoSize(320, 240);
+            trackParams.setMaxVideoBitrate(100_000);
+        }
+        // If currentActivationMode == ActivationMode.ORIGINAL_FULL_PLAYBACK, no extra track constraints or load control are applied.
+
+        player.setTrackSelectionParameters(trackParams.build());
         player.addAnalyticsListener(new EventLogger(null, TAG + "_EVENT"));
 
         Runnable[] fireOnceHelper = new Runnable[1];
@@ -436,9 +463,7 @@ public class DrmActivationService extends Service {
                     if (fireOnceHelper[0] != null) {
                         fireOnceHelper[0].run();
 
-                        if (isLastTry) {
-                            Toast.makeText(getApplicationContext(), "DRM Activation Successful!", Toast.LENGTH_SHORT).show();
-                        }
+                        Toast.makeText(getApplicationContext(), "Activated DRM.", Toast.LENGTH_SHORT).show();
                         callback.onSuccess();
                     }
                 }
@@ -654,16 +679,77 @@ public class DrmActivationService extends Service {
 
     private String getCurrentLocalIpAddress() {
         try {
-            java.util.Enumeration<java.net.NetworkInterface> interfaces = java.net.NetworkInterface.getNetworkInterfaces();
-            while (interfaces.hasMoreElements()) {
-                java.net.NetworkInterface intf = interfaces.nextElement();
-                java.util.Enumeration<java.net.InetAddress> addrs = intf.getInetAddresses();
-                while (addrs.hasMoreElements()) {
-                    java.net.InetAddress addr = addrs.nextElement();
-                    if (!addr.isLoopbackAddress() && addr instanceof java.net.Inet4Address) {
-                        String sAddr = addr.getHostAddress();
-                        if (sAddr != null && !sAddr.isEmpty()) {
-                            return sAddr;
+            // 1. Try WifiManager for active Wi-Fi connection IP address
+            android.net.wifi.WifiManager wifiManager = (android.net.wifi.WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wifiManager != null && wifiManager.isWifiEnabled()) {
+                android.net.wifi.WifiInfo wifiInfo = wifiManager.getConnectionInfo();
+                if (wifiInfo != null) {
+                    int ipInt = wifiInfo.getIpAddress();
+                    if (ipInt != 0) {
+                        return String.format(java.util.Locale.US, "%d.%d.%d.%d",
+                            (ipInt & 0xff),
+                            (ipInt >> 8 & 0xff),
+                            (ipInt >> 16 & 0xff),
+                            (ipInt >> 24 & 0xff));
+                    }
+                }
+            }
+
+            // 2. Try ConnectivityManager active network LinkProperties (Android 6.0+)
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Network activeNetwork = cm.getActiveNetwork();
+                if (activeNetwork != null) {
+                    LinkProperties lp = cm.getLinkProperties(activeNetwork);
+                    if (lp != null) {
+                        for (LinkAddress linkAddress : lp.getLinkAddresses()) {
+                            InetAddress inetAddress = linkAddress.getAddress();
+                            if (!inetAddress.isLoopbackAddress() && inetAddress instanceof Inet4Address) {
+                                String host = inetAddress.getHostAddress();
+                                if (host != null && !host.isEmpty()) {
+                                    return host;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. NetworkInterface iteration prioritizing Wi-Fi / Ethernet
+            java.util.Enumeration<java.net.NetworkInterface> interfacesEnum = java.net.NetworkInterface.getNetworkInterfaces();
+            if (interfacesEnum != null) {
+                java.util.List<java.net.NetworkInterface> interfaces = java.util.Collections.list(interfacesEnum);
+
+                // Pass 1: Prioritize Wi-Fi and Ethernet (wlan*, eth*)
+                for (java.net.NetworkInterface netInterface : interfaces) {
+                    if (!netInterface.isUp() || netInterface.isLoopback()) continue;
+                    String name = netInterface.getName().toLowerCase(java.util.Locale.US);
+                    if (name.startsWith("wlan") || name.startsWith("eth") || name.contains("wlan") || name.contains("eth")) {
+                        for (InetAddress address : java.util.Collections.list(netInterface.getInetAddresses())) {
+                            if (!address.isLoopbackAddress() && address instanceof Inet4Address) {
+                                String host = address.getHostAddress();
+                                if (host != null && !host.isEmpty()) {
+                                    return host;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Pass 2: Non-cellular, non-VPN
+                for (java.net.NetworkInterface netInterface : interfaces) {
+                    if (!netInterface.isUp() || netInterface.isLoopback()) continue;
+                    String name = netInterface.getName().toLowerCase(java.util.Locale.US);
+                    if (name.startsWith("rmnet") || name.startsWith("tun") || name.startsWith("dummy")
+                        || name.startsWith("p2p") || name.startsWith("v4-wlan") || name.startsWith("docker")) {
+                        continue;
+                    }
+                    for (InetAddress address : java.util.Collections.list(netInterface.getInetAddresses())) {
+                        if (!address.isLoopbackAddress() && address instanceof Inet4Address) {
+                            String host = address.getHostAddress();
+                            if (host != null && !host.isEmpty()) {
+                                return host;
+                            }
                         }
                     }
                 }
@@ -676,25 +762,8 @@ public class DrmActivationService extends Service {
 
     private boolean isSavedIpStillValid(String savedIp) {
         if (savedIp == null || savedIp.isEmpty()) return false;
-        try {
-            java.util.Enumeration<java.net.NetworkInterface> interfaces = java.net.NetworkInterface.getNetworkInterfaces();
-            while (interfaces.hasMoreElements()) {
-                java.net.NetworkInterface intf = interfaces.nextElement();
-                java.util.Enumeration<java.net.InetAddress> addrs = intf.getInetAddresses();
-                while (addrs.hasMoreElements()) {
-                    java.net.InetAddress addr = addrs.nextElement();
-                    if (!addr.isLoopbackAddress() && addr instanceof java.net.Inet4Address) {
-                        String sAddr = addr.getHostAddress();
-                        if (savedIp.equals(sAddr)) {
-                            return true;
-                        }
-                    }
-                }
-            }
-        } catch (Exception e) {
-            Log.e(TAG, "Error checking if IP is still valid", e);
-        }
-        return false;
+        String currentIp = getCurrentLocalIpAddress();
+        return savedIp.equals(currentIp);
     }
 
     @Nullable

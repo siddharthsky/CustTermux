@@ -93,6 +93,20 @@
         <item name="android:textColor">#FFFFFF</item>
         <item name="android:selectableItemBackground">@drawable/bg_switch_focus</item>
         <item name="android:listChoiceBackgroundIndicator">@drawable/bg_switch_focus</item>
+        <item name="android:dropDownListViewStyle">@style/PopupMenuListView</item>
+    </style>
+
+    <style name="PopupMenuListView" parent="Widget.AppCompat.ListView.DropDown">
+        <item name="android:divider">#1E293B</item>
+        <item name="android:dividerHeight">1dp</item>
+    </style>
+
+    <style name="Theme.AppCompat.Transparent.NoActionBar" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
     </style>
 
 </resources>

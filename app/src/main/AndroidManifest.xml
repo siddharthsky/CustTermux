@@ -20,6 +20,7 @@
         android:protectionLevel="dangerous" />
 
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
@@ -218,7 +219,6 @@
         <activity
             android:name=".sky.hanaplayer.HanaMultiViewActivity"
             android:theme="@style/Theme.MaterialComponents.DayNight.NoActionBar"
-            android:screenOrientation="sensor"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:exported="false" />
 
@@ -254,6 +254,11 @@
             android:theme="@style/Theme.MaterialComponents.DayNight.NoActionBar"
             tools:ignore="DiscouragedApi"
             android:exported="true"/>
+
+        <activity
+            android:name=".sky.TxPremiumDialogActivity"
+            android:theme="@style/Theme.AppCompat.Transparent.NoActionBar"
+            android:exported="false"/>
 
 
         <activity-alias

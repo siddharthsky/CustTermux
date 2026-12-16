@@ -31,7 +31,7 @@ public class PluginStorage {
 
     public static synchronized List<Plugin> load(Context ctx) {
         if (cachedPlugins != null) {
-            return new ArrayList<>(cachedPlugins);
+            return sanitizeList(cachedPlugins);
         }
         if (ctx == null) {
             return new ArrayList<>();
@@ -44,15 +44,39 @@ public class PluginStorage {
             if (json == null || json.trim().isEmpty()) {
                 cachedPlugins = new ArrayList<>();
             } else {
-                List<Plugin> loaded = new Gson().fromJson(json, new TypeToken<List<Plugin>>(){}.getType());
-                cachedPlugins = loaded != null ? new ArrayList<>(loaded) : new ArrayList<>();
+                Gson gson = new Gson();
+                List<Plugin> loaded = gson.fromJson(json, new TypeToken<List<Plugin>>(){}.getType());
+                cachedPlugins = sanitizeList(loaded);
             }
         } catch (Exception e) {
             Log.e(TAG, "Error loading plugins from storage, resetting cache", e);
             cachedPlugins = new ArrayList<>();
         }
 
-        return new ArrayList<>(cachedPlugins);
+        return sanitizeList(cachedPlugins);
+    }
+
+    private static List<Plugin> sanitizeList(List<?> rawList) {
+        List<Plugin> result = new ArrayList<>();
+        if (rawList == null) return result;
+        Gson gson = new Gson();
+
+        for (Object obj : rawList) {
+            if (obj instanceof Plugin) {
+                result.add((Plugin) obj);
+            } else if (obj != null) {
+                try {
+                    String itemJson = gson.toJson(obj);
+                    Plugin p = gson.fromJson(itemJson, Plugin.class);
+                    if (p != null) {
+                        result.add(p);
+                    }
+                } catch (Exception e) {
+                    Log.e(TAG, "Failed to sanitize plugin object", e);
+                }
+            }
+        }
+        return result;
     }
 
     public static synchronized void invalidateCache() {

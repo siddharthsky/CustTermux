@@ -7,7 +7,9 @@
     android:gravity="center_vertical"
     android:paddingHorizontal="16dp"
     android:paddingVertical="12dp"
-    android:background="#121212">
+    android:focusable="true"
+    android:clickable="true"
+    android:background="@drawable/golden_focus_selector">
 
     <TextView
         android:id="@+id/item_icon"

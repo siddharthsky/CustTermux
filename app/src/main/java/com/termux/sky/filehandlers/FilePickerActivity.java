@@ -38,6 +38,7 @@ public class FilePickerActivity extends AppCompatActivity {
 
     private static final int REQUEST_CODE_SAF_PICK = 9877;
     public static final String EXTRA_FILTERS = "EXTRA_FILTERS";
+    public static final String EXTRA_INITIAL_PATH = "EXTRA_INITIAL_PATH";
 
     private File currentDir = null;
     private ListView listView;
@@ -60,9 +61,14 @@ public class FilePickerActivity extends AppCompatActivity {
         btnSafPicker = findViewById(R.id.btnSafPicker);
         btnNewFolder = findViewById(R.id.btnNewFolder);
 
+        btnRefreshDrives.setBackgroundResource(R.drawable.golden_focus_selector);
+        btnSafPicker.setBackgroundResource(R.drawable.golden_focus_selector);
+        btnNewFolder.setBackgroundResource(R.drawable.golden_focus_selector);
+
         btnNewFolder.setVisibility(View.GONE);
 
         fileFilters = getIntent().getStringArrayExtra(EXTRA_FILTERS);
+        storageRoots = StorageVolumeHelper.getStorageVolumes(this);
 
         btnRefreshDrives.setOnClickListener(v -> {
             Toast.makeText(this, "Scanning Storage & USB Drives...", Toast.LENGTH_SHORT).show();
@@ -71,7 +77,18 @@ public class FilePickerActivity extends AppCompatActivity {
 
         btnSafPicker.setOnClickListener(v -> openSafPicker());
 
-        showRootMenu();
+        String initialPath = getIntent().getStringExtra(EXTRA_INITIAL_PATH);
+        if (initialPath != null) {
+            File initDir = new File(initialPath);
+            if (initDir.exists() && initDir.isDirectory() && initDir.canRead()) {
+                currentDir = initDir;
+                updateFileList();
+            } else {
+                showRootMenu();
+            }
+        } else {
+            showRootMenu();
+        }
 
         listView.setOnItemClickListener((parent, view, position, id) -> {
             if (currentDir == null) {
@@ -252,6 +269,26 @@ public class FilePickerActivity extends AppCompatActivity {
                 view = inflater.inflate(R.layout.item_file_manager, parent, false);
             }
 
+            view.setBackgroundResource(R.drawable.golden_focus_selector);
+            view.setFocusable(true);
+            view.setOnClickListener(v -> {
+                if (parent instanceof ListView) {
+                    ListView lv = (ListView) parent;
+                    if (lv.getOnItemClickListener() != null) {
+                        lv.getOnItemClickListener().onItemClick(lv, v, position, getItemId(position));
+                    }
+                }
+            });
+            view.setOnLongClickListener(v -> {
+                if (parent instanceof ListView) {
+                    ListView lv = (ListView) parent;
+                    if (lv.getOnItemLongClickListener() != null) {
+                        return lv.getOnItemLongClickListener().onItemLongClick(lv, v, position, getItemId(position));
+                    }
+                }
+                return false;
+            });
+
             TextView iconView = view.findViewById(R.id.item_icon);
             TextView titleView = view.findViewById(R.id.item_title);
             TextView subtitleView = view.findViewById(R.id.item_subtitle);
@@ -306,6 +343,26 @@ public class FilePickerActivity extends AppCompatActivity {
             if (view == null) {
                 view = inflater.inflate(R.layout.item_file_manager, parent, false);
             }
+
+            view.setBackgroundResource(R.drawable.golden_focus_selector);
+            view.setFocusable(true);
+            view.setOnClickListener(v -> {
+                if (parent instanceof ListView) {
+                    ListView lv = (ListView) parent;
+                    if (lv.getOnItemClickListener() != null) {
+                        lv.getOnItemClickListener().onItemClick(lv, v, position, getItemId(position));
+                    }
+                }
+            });
+            view.setOnLongClickListener(v -> {
+                if (parent instanceof ListView) {
+                    ListView lv = (ListView) parent;
+                    if (lv.getOnItemLongClickListener() != null) {
+                        return lv.getOnItemLongClickListener().onItemLongClick(lv, v, position, getItemId(position));
+                    }
+                }
+                return false;
+            });
 
             TextView iconView = view.findViewById(R.id.item_icon);
             TextView titleView = view.findViewById(R.id.item_title);

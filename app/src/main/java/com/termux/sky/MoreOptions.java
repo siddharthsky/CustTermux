@@ -60,12 +60,17 @@ public class MoreOptions {
 
                 builder.setCustomTitle(titleLayout);
 
-                String[] options = {
-                    "IPTV Manager",
-                    "Auto-start on boot",
-                    "Backup & Restore",
-                    "Switch to Terminal"
-                };
+                boolean isPremium = TxVerify.isPremium(context);
+                java.util.List<String> optionsList = new java.util.ArrayList<>();
+                if (!isPremium) {
+                    optionsList.add("💎 Activate Premium");
+                }
+                optionsList.add("IPTV Manager");
+                optionsList.add("Auto-start on boot");
+                optionsList.add("Backup & Restore");
+                optionsList.add("Switch to Terminal");
+
+                String[] options = optionsList.toArray(new String[0]);
 
                 final int[] selectedOption = {-1};
 
@@ -80,8 +85,18 @@ public class MoreOptions {
                 builder.setPositiveButton("OK", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
+                        int choice = selectedOption[0];
+                        if (choice < 0) return;
 
-                        switch (selectedOption[0]) {
+                        if (!isPremium) {
+                            if (choice == 0) {
+                                TxUtils.showPremiumDialog(context);
+                                return;
+                            }
+                            choice--;
+                        }
+
+                        switch (choice) {
                             case 0:
                                 Intent intent = new Intent(context, AppPickerActivity.class);
                                 context.startActivity(intent);

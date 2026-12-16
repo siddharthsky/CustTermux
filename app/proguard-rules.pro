@@ -19,9 +19,19 @@
 -keep class * extends com.google.gson.reflect.TypeToken
 
 # Preserve model fields for Gson
+-keep class com.termux.sky.plugins_utils.Plugin { *; }
 -keepclassmembers class com.termux.sky.plugins_utils.Plugin {
     <fields>;
 }
+
+-keep class com.termux.sky.plugin_parser.ChannelModel { *; }
+-keepclassmembers class com.termux.sky.plugin_parser.ChannelModel { <fields>; }
+
+-keep class com.termux.sky.hanaplayer.MultiViewGroupManager** { *; }
+-keepclassmembers class com.termux.sky.hanaplayer.MultiViewGroupManager** { <fields>; }
+
+-keep class com.termux.sky.hanaplayer.CatchupActivity** { *; }
+-keepclassmembers class com.termux.sky.hanaplayer.CatchupActivity** { <fields>; }
 
 -keep class com.hzy.lib7z.** { *; }
 

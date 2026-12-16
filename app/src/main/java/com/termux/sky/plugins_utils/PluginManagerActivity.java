@@ -1,4 +1,5 @@
 package com.termux.sky.plugins_utils;
+import com.termux.sky.filehandlers.FilePickerActivity;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
@@ -240,9 +241,6 @@ public class PluginManagerActivity extends AppCompatActivity {
         Context wrapper = new ContextThemeWrapper(this, R.style.PopupMenuDarkTheme);
         PopupMenu popup = new PopupMenu(wrapper, view);
         popup.getMenuInflater().inflate(R.menu.plugin_menu, popup.getMenu());
-
-//        popup.getMenu().findItem(R.id.menu_layout_toggle)
-//            .setTitle("Clear Favorite");
 
         popup.setOnMenuItemClickListener(item -> {
             int id = item.getItemId();

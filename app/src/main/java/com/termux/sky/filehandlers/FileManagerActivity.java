@@ -77,6 +77,10 @@ public class FileManagerActivity extends AppCompatActivity {
         btnSafPicker = findViewById(R.id.btnSafPicker);
         btnNewFolder = findViewById(R.id.btnNewFolder);
 
+        btnRefreshDrives.setBackgroundResource(R.drawable.golden_focus_selector);
+        btnSafPicker.setBackgroundResource(R.drawable.golden_focus_selector);
+        btnNewFolder.setBackgroundResource(R.drawable.golden_focus_selector);
+
         btnRefreshDrives.setOnClickListener(v -> {
             Toast.makeText(this, "Scanning USB & Storage Drives...", Toast.LENGTH_SHORT).show();
             showRootMenu();
@@ -282,7 +286,7 @@ public class FileManagerActivity extends AppCompatActivity {
             options = new String[]{"Open Volume", "Refresh Storage"};
         }
 
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(this, R.style.GoldenFocusDialogTheme)
                 .setTitle(storageItem.title)
                 .setItems(options, (dialog, which) -> {
                     if (which == 0) {
@@ -315,7 +319,7 @@ public class FileManagerActivity extends AppCompatActivity {
 
     private void showFileOptions(File file) {
         String[] options = {"Copy", "Move", "Delete", "Rename"};
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(this, R.style.GoldenFocusDialogTheme)
                 .setTitle(file.getName())
                 .setItems(options, (dialog, which) -> {
                     switch (which) {
@@ -341,11 +345,15 @@ public class FileManagerActivity extends AppCompatActivity {
 
     private void showNewFolderDialog() {
         if (currentDir == null) return;
-        AlertDialog.Builder builder = new AlertDialog.Builder(this);
+        AlertDialog.Builder builder = new AlertDialog.Builder(this, R.style.GoldenFocusDialogTheme);
         builder.setTitle("Create New Folder");
 
         final android.widget.EditText input = new android.widget.EditText(this);
         input.setHint("Folder Name");
+        input.setTextColor(Color.WHITE);
+        input.setHintTextColor(Color.GRAY);
+        input.setBackgroundResource(R.drawable.golden_focus_selector);
+        input.setPadding(32, 24, 32, 24);
         builder.setView(input);
 
         builder.setPositiveButton("Create", (dialog, which) -> {
@@ -367,8 +375,12 @@ public class FileManagerActivity extends AppCompatActivity {
     private void updateToolbar() {
         if (clipboardFile != null) {
             actionToolbar.setVisibility(View.VISIBLE);
-            findViewById(R.id.btnPaste).setOnClickListener(v -> performPaste());
-            findViewById(R.id.btnCancel).setOnClickListener(v -> {
+            View btnPaste = findViewById(R.id.btnPaste);
+            View btnCancel = findViewById(R.id.btnCancel);
+            btnPaste.setBackgroundResource(R.drawable.golden_focus_selector);
+            btnCancel.setBackgroundResource(R.drawable.golden_focus_selector);
+            btnPaste.setOnClickListener(v -> performPaste());
+            btnCancel.setOnClickListener(v -> {
                 clipboardFile = null;
                 updateToolbar();
             });
@@ -423,7 +435,7 @@ public class FileManagerActivity extends AppCompatActivity {
     }
 
     private void confirmDelete(File file) {
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(this, R.style.GoldenFocusDialogTheme)
                 .setMessage("Delete " + file.getName() + "?")
                 .setPositiveButton("Delete", (d, w) -> {
                     if (deleteRecursive(file)) {
@@ -449,11 +461,15 @@ public class FileManagerActivity extends AppCompatActivity {
     }
 
     private void showRenameDialog(File file) {
-        AlertDialog.Builder builder = new AlertDialog.Builder(this);
+        AlertDialog.Builder builder = new AlertDialog.Builder(this, R.style.GoldenFocusDialogTheme);
         builder.setTitle("Rename: " + file.getName());
 
         final android.widget.EditText input = new android.widget.EditText(this);
         input.setText(file.getName());
+        input.setTextColor(Color.WHITE);
+        input.setHintTextColor(Color.GRAY);
+        input.setBackgroundResource(R.drawable.golden_focus_selector);
+        input.setPadding(32, 24, 32, 24);
         builder.setView(input);
 
         builder.setPositiveButton("Rename", (dialog, which) -> {
@@ -559,6 +575,26 @@ public class FileManagerActivity extends AppCompatActivity {
                 view = inflater.inflate(R.layout.item_file_manager, parent, false);
             }
 
+            view.setBackgroundResource(R.drawable.golden_focus_selector);
+            view.setFocusable(true);
+            view.setOnClickListener(v -> {
+                if (parent instanceof ListView) {
+                    ListView lv = (ListView) parent;
+                    if (lv.getOnItemClickListener() != null) {
+                        lv.getOnItemClickListener().onItemClick(lv, v, position, getItemId(position));
+                    }
+                }
+            });
+            view.setOnLongClickListener(v -> {
+                if (parent instanceof ListView) {
+                    ListView lv = (ListView) parent;
+                    if (lv.getOnItemLongClickListener() != null) {
+                        return lv.getOnItemLongClickListener().onItemLongClick(lv, v, position, getItemId(position));
+                    }
+                }
+                return false;
+            });
+
             TextView iconView = view.findViewById(R.id.item_icon);
             TextView titleView = view.findViewById(R.id.item_title);
             TextView subtitleView = view.findViewById(R.id.item_subtitle);
@@ -612,6 +648,26 @@ public class FileManagerActivity extends AppCompatActivity {
             if (view == null) {
                 view = inflater.inflate(R.layout.item_file_manager, parent, false);
             }
+
+            view.setBackgroundResource(R.drawable.golden_focus_selector);
+            view.setFocusable(true);
+            view.setOnClickListener(v -> {
+                if (parent instanceof ListView) {
+                    ListView lv = (ListView) parent;
+                    if (lv.getOnItemClickListener() != null) {
+                        lv.getOnItemClickListener().onItemClick(lv, v, position, getItemId(position));
+                    }
+                }
+            });
+            view.setOnLongClickListener(v -> {
+                if (parent instanceof ListView) {
+                    ListView lv = (ListView) parent;
+                    if (lv.getOnItemLongClickListener() != null) {
+                        return lv.getOnItemLongClickListener().onItemLongClick(lv, v, position, getItemId(position));
+                    }
+                }
+                return false;
+            });
 
             TextView iconView = view.findViewById(R.id.item_icon);
             TextView titleView = view.findViewById(R.id.item_title);

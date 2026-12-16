@@ -91,6 +91,16 @@ public class HanaMultiViewActivity extends AppCompatActivity {
 
     private SlotViewHolder[] slots = new SlotViewHolder[MAX_SLOTS];
     private float density;
+    
+    private long timeLeftSeconds;
+    private android.os.Handler timerHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private Runnable timerRunnable;
+    private TextView tvTimer;
+    private Button btnPremiumHeader;
+    private LinearLayout overlay;
+    private Button btnGroups;
+    private ImageButton btnSaveGroup;
+    private ImageButton btnClearAll;
 
     private static class SlotViewHolder {
         int index;
@@ -153,38 +163,126 @@ public class HanaMultiViewActivity extends AppCompatActivity {
         root.setLayoutParams(new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        LinearLayout header = createHeaderBar();
+        android.content.SharedPreferences prefs = getSharedPreferences("multi_view_prefs", MODE_PRIVATE);
+        timeLeftSeconds = prefs.getLong("time_left", 3600); // 1 hour default
+
+        View header = createHeaderBar();
         root.addView(header);
 
-        gridLayout = new GridLayout(this);
-        LinearLayout.LayoutParams gridParams = new LinearLayout.LayoutParams(
+        FrameLayout gridContainer = new FrameLayout(this);
+        LinearLayout.LayoutParams gridContainerParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f);
-        gridParams.setMargins((int) (4 * density), (int) (4 * density), (int) (4 * density), (int) (4 * density));
+        gridContainerParams.setMargins((int) (4 * density), (int) (4 * density), (int) (4 * density), (int) (4 * density));
+        gridContainer.setLayoutParams(gridContainerParams);
+
+        gridLayout = new GridLayout(this);
+        FrameLayout.LayoutParams gridParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
         gridLayout.setLayoutParams(gridParams);
-        root.addView(gridLayout);
+        gridContainer.addView(gridLayout);
+
+        overlay = new LinearLayout(this);
+        overlay.setOrientation(LinearLayout.VERTICAL);
+        overlay.setGravity(Gravity.CENTER);
+        overlay.setBackgroundColor(Color.parseColor("#E6000000"));
+        overlay.setClickable(true);
+        overlay.setFocusable(true);
+
+        TextView tvPremium = new TextView(this);
+        tvPremium.setText("Multi-View Free Time Expired!");
+        tvPremium.setTextColor(Color.WHITE);
+        tvPremium.setTextSize(18);
+        tvPremium.setTypeface(null, Typeface.BOLD);
+        tvPremium.setGravity(Gravity.CENTER);
+        overlay.addView(tvPremium);
+
+        Button btnPremium = new Button(this);
+        btnPremium.setText("Activate Premium to Continue");
+        btnPremium.setBackgroundResource(R.drawable.golden_focus_selector);
+        btnPremium.setTextColor(Color.WHITE);
+        btnPremium.setFocusable(true);
+        btnPremium.setClickable(true);
+        btnPremium.setPadding((int) (16 * density), (int) (8 * density), (int) (16 * density), (int) (8 * density));
+        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        btnLp.setMargins(0, (int) (16 * density), 0, 0);
+        btnPremium.setLayoutParams(btnLp);
+        btnPremium.setOnClickListener(v -> {
+            Intent intent = new Intent(HanaMultiViewActivity.this, com.termux.sky.TxPremiumDialogActivity.class);
+            startActivity(intent);
+        });
+        overlay.addView(btnPremium);
+
+        gridContainer.addView(overlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        timerRunnable = new Runnable() {
+            @Override
+            public void run() {
+                if (TxVerify.isPremium(HanaMultiViewActivity.this)) {
+                    updatePremiumUI();
+                    return;
+                }
+                boolean anyPlaying = false;
+                for (SlotViewHolder slot : slots) {
+                    if (slot != null && slot.player != null && slot.player.isPlaying()) {
+                        anyPlaying = true;
+                        break;
+                    }
+                }
+
+                if (anyPlaying) {
+                    timeLeftSeconds--;
+                    getSharedPreferences("multi_view_prefs", MODE_PRIVATE).edit()
+                            .putLong("time_left", timeLeftSeconds).apply();
+
+                    if (tvTimer != null) {
+                        long mins = Math.max(0, timeLeftSeconds / 60);
+                        long secs = Math.max(0, timeLeftSeconds % 60);
+                        tvTimer.setText(String.format("Free: %02d:%02d", mins, secs));
+                    }
+
+                    if (timeLeftSeconds <= 0) {
+                        updatePremiumUI();
+                        return;
+                    }
+                }
+                timerHandler.postDelayed(this, 1000);
+            }
+        };
+
+        root.addView(gridContainer);
 
         setContentView(root);
 
         initSlots();
         updateGridDimensions(currentGridCount);
+        updatePremiumUI();
     }
+    
+    private View createHeaderBar() {
+        HorizontalScrollView hsv = new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        hsv.setFillViewport(true);
 
-    private LinearLayout createHeaderBar() {
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams hsvLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hsvLp.setMargins((int) (6 * density), (int) (6 * density), (int) (6 * density), (int) (4 * density));
+        hsv.setLayoutParams(hsvLp);
 
         GradientDrawable headerBg = new GradientDrawable();
         headerBg.setCornerRadius(12 * density);
         headerBg.setColor(Color.parseColor("#12121D"));
         headerBg.setStroke((int) (1 * density), Color.parseColor("#222234"));
-        header.setBackground(headerBg);
+        hsv.setBackground(headerBg);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding((int) (12 * density), (int) (8 * density), (int) (12 * density), (int) (8 * density));
 
-        LinearLayout.LayoutParams headerLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        headerLp.setMargins((int) (6 * density), (int) (6 * density), (int) (6 * density), (int) (4 * density));
-        header.setLayoutParams(headerLp);
+        hsv.addView(header, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         TextView appTitle = new TextView(this);
         appTitle.setText("🌸 Hana Multi-View");
@@ -195,23 +293,41 @@ public class HanaMultiViewActivity extends AppCompatActivity {
         appTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
 
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f);
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f);
+        titleLp.setMargins(0, 0, (int) (16 * density), 0);
         appTitle.setLayoutParams(titleLp);
         header.addView(appTitle);
 
-        Button btnGroups = createHeaderTextButton("Groups", v -> openGroupsPicker());
+        tvTimer = new TextView(this);
+        tvTimer.setTextColor(Color.parseColor("#FFD700"));
+        tvTimer.setTextSize(14);
+        tvTimer.setTypeface(null, Typeface.BOLD);
+        tvTimer.setPadding((int)(8 * density), 0, (int)(8 * density), 0);
+        long mins = Math.max(0, timeLeftSeconds / 60);
+        long secs = Math.max(0, timeLeftSeconds % 60);
+        tvTimer.setText(String.format("Free: %02d:%02d", mins, secs));
+        header.addView(tvTimer);
+
+        btnPremiumHeader = createHeaderTextButton("Activate Premium", v -> {
+            Intent intent = new Intent(HanaMultiViewActivity.this, com.termux.sky.TxPremiumDialogActivity.class);
+            startActivity(intent);
+        });
+        btnPremiumHeader.setTextColor(Color.parseColor("#FFD700"));
+        header.addView(btnPremiumHeader);
+
+        btnGroups = createHeaderTextButton("Groups", v -> openGroupsPicker());
         header.addView(btnGroups);
 
-        ImageButton btnSaveGroup = createHeaderIconButton(R.drawable.tx_save_group, "Save Group", v -> saveCurrentAsGroup());
+        btnSaveGroup = createHeaderIconButton(R.drawable.tx_save_group, "Save Group", v -> saveCurrentAsGroup());
         header.addView(btnSaveGroup);
 
-        ImageButton btnClearAll = createHeaderIconButton(R.drawable.tx_clear_all, "Clear All", v -> clearAllSlots());
+        btnClearAll = createHeaderIconButton(R.drawable.tx_clear_all, "Clear All", v -> clearAllSlots());
         header.addView(btnClearAll);
 
         ImageButton btnExit = createHeaderIconButton(R.drawable.tx_m_exit, "Exit Studio", v -> finish());
         header.addView(btnExit);
 
-        return header;
+        return hsv;
     }
 
     private Button createHeaderTextButton(String label, View.OnClickListener listener) {
@@ -263,8 +379,10 @@ public class HanaMultiViewActivity extends AppCompatActivity {
 
         FrameLayout container = new FrameLayout(this);
         updateTileBorder(container, false);
+        
         container.setFocusable(true);
         container.setClickable(true);
+        
         container.setPadding((int) (2 * density), (int) (2 * density), (int) (2 * density), (int) (2 * density));
 
         AspectRatioFrameLayout aspectLayout = new AspectRatioFrameLayout(this);
@@ -664,6 +782,8 @@ public class HanaMultiViewActivity extends AppCompatActivity {
             return;
         }
 
+        MultiViewGroupManager.sanitizeGroupChannels(group, null);
+
         clearAllSlots();
         int count = Math.min(MAX_SLOTS, group.channels.size());
         this.currentGridCount = count;
@@ -750,6 +870,7 @@ public class HanaMultiViewActivity extends AppCompatActivity {
     }
 
     private void preparePlayerForSlot(SlotViewHolder holder, boolean forceSoftwareCodec) {
+        if (!TxVerify.isPremium(this) && timeLeftSeconds <= 0) return;
         if (holder.channel == null || holder.channel.url == null) return;
 
         releasePlayer(holder);
@@ -1167,15 +1288,74 @@ public class HanaMultiViewActivity extends AppCompatActivity {
         }
     }
 
+    private void updatePremiumUI() {
+        boolean isPremium = TxVerify.isPremium(this);
+
+        if (isPremium) {
+            if (overlay != null) overlay.setVisibility(View.GONE);
+            if (gridLayout != null) gridLayout.setVisibility(View.VISIBLE);
+            if (btnGroups != null) btnGroups.setVisibility(View.VISIBLE);
+            if (btnSaveGroup != null) btnSaveGroup.setVisibility(View.VISIBLE);
+            if (btnClearAll != null) btnClearAll.setVisibility(View.VISIBLE);
+            if (tvTimer != null) tvTimer.setVisibility(View.GONE);
+            if (btnPremiumHeader != null) btnPremiumHeader.setVisibility(View.GONE);
+            if (timerHandler != null && timerRunnable != null) {
+                timerHandler.removeCallbacks(timerRunnable);
+            }
+        } else {
+            if (tvTimer != null) {
+                tvTimer.setVisibility(View.VISIBLE);
+                long mins = Math.max(0, timeLeftSeconds / 60);
+                long secs = Math.max(0, timeLeftSeconds % 60);
+                tvTimer.setText(String.format("Free: %02d:%02d", mins, secs));
+            }
+            if (btnPremiumHeader != null) {
+                btnPremiumHeader.setVisibility(View.VISIBLE);
+            }
+
+            if (timeLeftSeconds <= 0) {
+                for (SlotViewHolder slot : slots) {
+                    if (slot != null && slot.player != null) {
+                        try {
+                            slot.player.stop();
+                        } catch (Exception ignored) {}
+                    }
+                }
+                if (overlay != null) overlay.setVisibility(View.VISIBLE);
+                if (gridLayout != null) gridLayout.setVisibility(View.GONE);
+                if (btnGroups != null) btnGroups.setVisibility(View.GONE);
+                if (btnSaveGroup != null) btnSaveGroup.setVisibility(View.GONE);
+                if (btnClearAll != null) btnClearAll.setVisibility(View.GONE);
+                if (timerHandler != null && timerRunnable != null) {
+                    timerHandler.removeCallbacks(timerRunnable);
+                }
+            } else {
+                if (overlay != null) overlay.setVisibility(View.GONE);
+                if (gridLayout != null) gridLayout.setVisibility(View.VISIBLE);
+                if (btnGroups != null) btnGroups.setVisibility(View.VISIBLE);
+                if (btnSaveGroup != null) btnSaveGroup.setVisibility(View.VISIBLE);
+                if (btnClearAll != null) btnClearAll.setVisibility(View.VISIBLE);
+
+                if (timerHandler != null && timerRunnable != null) {
+                    timerHandler.removeCallbacks(timerRunnable);
+                    timerHandler.postDelayed(timerRunnable, 1000);
+                }
+            }
+        }
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
         enableStickyFullscreen();
-        for (int i = 0; i < currentGridCount; i++) {
-            if (slots[i] != null && slots[i].player != null) {
-                slots[i].player.setPlayWhenReady(true);
-            } else if (slots[i] != null && slots[i].channel != null) {
-                preparePlayerForSlot(slots[i]);
+        updatePremiumUI();
+        if (TxVerify.isPremium(this) || timeLeftSeconds > 0) {
+            for (int i = 0; i < currentGridCount; i++) {
+                if (slots[i] != null && slots[i].player != null) {
+                    slots[i].player.setPlayWhenReady(true);
+                } else if (slots[i] != null && slots[i].channel != null) {
+                    preparePlayerForSlot(slots[i]);
+                }
             }
         }
     }
@@ -1190,6 +1370,11 @@ public class HanaMultiViewActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        
+        if (timerHandler != null && timerRunnable != null) {
+            timerHandler.removeCallbacks(timerRunnable);
+        }
+        
         for (int i = 0; i < MAX_SLOTS; i++) {
             releasePlayer(slots[i]);
         }

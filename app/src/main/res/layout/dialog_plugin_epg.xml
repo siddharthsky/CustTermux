@@ -1,0 +1,169 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:fillViewport="true"
+    android:scrollbars="vertical"
+    android:background="@drawable/custom_dialog_bg">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="20dp">
+
+        <!-- Header -->
+        <TextView
+            android:id="@+id/tv_epg_dialog_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="EPG Settings"
+            android:textColor="#FFFFFF"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tv_epg_dialog_subtitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Configure EPG sources and refresh frequency"
+            android:textColor="#9CA3AF"
+            android:textSize="12sp"
+            android:layout_marginTop="2dp"
+            android:layout_marginBottom="14dp" />
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="#2D303E"
+            android:layout_marginBottom="16dp" />
+
+        <!-- 1. BUILT-IN EPG SOURCE -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="BUILT-IN EPG SOURCE"
+            android:textColor="#9CA3AF"
+            android:textSize="11sp"
+            android:textStyle="bold"
+            android:letterSpacing="0.05"
+            android:layout_marginBottom="8dp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:background="@drawable/bg_premium_card"
+            android:padding="12dp"
+            android:layout_marginBottom="18dp">
+
+            <CheckBox
+                android:id="@+id/chk_builtin_epg"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Enable Built-in EPG URL"
+                android:textColor="#FFFFFF"
+                android:textSize="14sp"
+                android:textStyle="bold"
+                android:focusable="true" />
+
+            <TextView
+                android:id="@+id/tv_builtin_epg_url"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textColor="#80D8FF"
+                android:textSize="12sp"
+                android:layout_marginStart="32dp"
+                android:layout_marginTop="2dp"
+                tools:text="https://example.com/playlist/epg.xml" />
+        </LinearLayout>
+
+        <!-- 2. CUSTOM EPG SOURCES -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="CUSTOM EPG SOURCES (MAX 3)"
+            android:textColor="#9CA3AF"
+            android:textSize="11sp"
+            android:textStyle="bold"
+            android:letterSpacing="0.05"
+            android:layout_marginBottom="8dp" />
+
+        <LinearLayout
+            android:id="@+id/container_custom_epg_list"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:layout_marginBottom="8dp" />
+
+        <Button
+            android:id="@+id/btn_add_custom_epg"
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:text="+ Add Custom EPG URL"
+            android:textColor="#FFFFFF"
+            android:textSize="13sp"
+            android:background="@drawable/golden_focus_selector"
+            android:textAllCaps="false"
+            android:focusable="true"
+            android:layout_marginBottom="18dp" />
+
+        <!-- 3. REFRESH INTERVAL -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="REFRESH INTERVAL"
+            android:textColor="#9CA3AF"
+            android:textSize="11sp"
+            android:textStyle="bold"
+            android:letterSpacing="0.05"
+            android:layout_marginBottom="8dp" />
+
+        <Button
+            android:id="@+id/btn_epg_interval"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:text="Refresh Every: 6 Hours"
+            android:textColor="#FFFFFF"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            android:background="@drawable/bg_card_action_selector"
+            android:textAllCaps="false"
+            android:focusable="true"
+            android:layout_marginBottom="20dp" />
+
+        <!-- 4. DIALOG FOOTER -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="end">
+
+            <Button
+                android:id="@+id/btn_cancel_epg"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:text="Cancel"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp"
+                android:background="@drawable/golden_focus_selector"
+                android:textAllCaps="false"
+                android:focusable="true"
+                android:layout_marginEnd="8dp" />
+
+            <Button
+                android:id="@+id/btn_save_epg"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:text="Save Settings"
+                android:textColor="#FFD700"
+                android:textSize="13sp"
+                android:textStyle="bold"
+                android:background="@drawable/golden_focus_selector"
+                android:textAllCaps="false"
+                android:focusable="true" />
+        </LinearLayout>
+
+    </LinearLayout>
+</ScrollView>

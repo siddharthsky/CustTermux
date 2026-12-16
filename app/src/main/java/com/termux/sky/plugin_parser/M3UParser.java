@@ -4,6 +4,8 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.util.Log;
 
+import com.termux.sky.hanaplayer.ChannelDatabaseHelper;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -290,50 +292,26 @@ public class M3UParser {
         }
         if (channels == null) channels = new ArrayList<>();
 
-        if (existsInPrefs(context, port)) {
-            List<ChannelModel> existing = getFromPrefs(context, port);
-            if (existing != null && !existing.isEmpty()) {
-                java.util.Set<String> favUrls = new java.util.HashSet<>();
-                java.util.Set<String> favIds = new java.util.HashSet<>();
-                java.util.Set<String> favNames = new java.util.HashSet<>();
-                for (ChannelModel oldCh : existing) {
-                    if (oldCh.isFavorite) {
-                        if (oldCh.url != null && !oldCh.url.isEmpty()) favUrls.add(oldCh.url);
-                        if (oldCh.id != null && !oldCh.id.isEmpty()) favIds.add(oldCh.id);
-                        if (oldCh.name != null && !oldCh.name.isEmpty()) favNames.add(oldCh.name);
-                    }
-                }
-                for (ChannelModel newCh : channels) {
-                    if (!newCh.isFavorite) {
-                        if ((newCh.url != null && favUrls.contains(newCh.url)) ||
-                            (newCh.id != null && !newCh.id.isEmpty() && favIds.contains(newCh.id)) ||
-                            (newCh.name != null && !newCh.name.isEmpty() && favNames.contains(newCh.name))) {
-                            newCh.isFavorite = true;
-                        }
-                    }
-                }
-            }
-        }
+        // Save to SQLite Database (handles batch insertion & favorite preservation O(1))
+        ChannelDatabaseHelper.getInstance(context).saveChannelsForPort(port, channels);
 
+        // Keep JSON file backup & memory cache updated
         saveToCache(context, port, channels);
         memoryCache.put(port, new ArrayList<>(channels));
 
         SharedPreferences prefs = context.getSharedPreferences("port_" + port, Context.MODE_PRIVATE);
-        SharedPreferences.Editor editor = prefs.edit();
-
-        editor.putInt("count", channels.size());
-        editor.apply();
+        prefs.edit().putInt("count", channels.size()).apply();
     }
 
     public static boolean existsInPrefs(Context context, String port) {
         if (memoryCache.containsKey(port) && memoryCache.get(port) != null && !memoryCache.get(port).isEmpty()) {
             return true;
         }
+        if (ChannelDatabaseHelper.getInstance(context).hasChannelsForPort(port)) {
+            return true;
+        }
         if (existsInCache(context, port)) {
-            List<ChannelModel> fromDisk = getFromCache(context, port);
-            if (fromDisk != null && !fromDisk.isEmpty()) {
-                return true;
-            }
+            return true;
         }
         SharedPreferences prefs = context.getSharedPreferences("port_" + port, Context.MODE_PRIVATE);
         return prefs.contains("count") && prefs.getInt("count", 0) > 0;
@@ -345,55 +323,64 @@ public class M3UParser {
             return new ArrayList<>(cachedMemory);
         }
 
+        // 1. Try fetching from SQLite Database
+        ChannelDatabaseHelper dbHelper = ChannelDatabaseHelper.getInstance(context);
+        if (dbHelper.hasChannelsForPort(port)) {
+            List<ChannelModel> fromDb = dbHelper.getChannelsForPort(port);
+            if (fromDb != null && !fromDb.isEmpty()) {
+                memoryCache.put(port, new ArrayList<>(fromDb));
+                return fromDb;
+            }
+        }
+
+        // 2. Migration fallback: check legacy JSON cache file
+        List<ChannelModel> channels = new ArrayList<>();
         if (existsInCache(context, port)) {
             List<ChannelModel> fromDisk = getFromCache(context, port);
             if (fromDisk != null && !fromDisk.isEmpty()) {
-                memoryCache.put(port, new ArrayList<>(fromDisk));
-                return fromDisk;
+                channels = fromDisk;
             }
         }
 
-        List<ChannelModel> channels = new ArrayList<>();
-        SharedPreferences prefs = context.getSharedPreferences("port_" + port, Context.MODE_PRIVATE);
+        // 3. Migration fallback: check legacy SharedPreferences
+        if (channels.isEmpty()) {
+            SharedPreferences prefs = context.getSharedPreferences("port_" + port, Context.MODE_PRIVATE);
+            if (prefs.contains("ch_0_url") || prefs.contains("ch_0_name")) {
+                int count = prefs.getInt("count", 0);
+                for (int i = 0; i < count; i++) {
+                    ChannelModel ch = new ChannelModel();
+                    String prefix = "ch_" + i + "_";
 
-        if (!prefs.contains("ch_0_url") && !prefs.contains("ch_0_name")) {
-            return channels;
-        }
+                    ch.name = prefs.getString(prefix + "name", "");
+                    ch.id = prefs.getString(prefix + "id", "");
+                    ch.tvgName = prefs.getString(prefix + "tvg_name", "");
+                    ch.url = prefs.getString(prefix + "url", "");
+                    ch.logo = prefs.getString(prefix + "logo", "");
+                    ch.group = prefs.getString(prefix + "group", "");
+                    ch.language = prefs.getString(prefix + "lang", "");
+                    ch.type = prefs.getString(prefix + "type", "");
+                    ch.licenseType = prefs.getString(prefix + "lic_type", "");
+                    ch.licenseKey = prefs.getString(prefix + "lic_key", "");
+                    ch.manifestType = prefs.getString(prefix + "man_type", "");
+                    ch.userAgent = prefs.getString(prefix + "ua", "");
+                    ch.cookie = prefs.getString(prefix + "cookie", "");
+                    ch.catchup = prefs.getString(prefix + "catchup", "");
+                    ch.catchupDays = prefs.getString(prefix + "catchup_days", "");
+                    ch.catchupSource = prefs.getString(prefix + "catchup_source", "");
+                    ch.isFavorite = prefs.getBoolean(prefix + "is_fav", false);
 
-        int count = prefs.getInt("count", 0);
-
-        for (int i = 0; i < count; i++) {
-            ChannelModel ch = new ChannelModel();
-            String prefix = "ch_" + i + "_";
-
-            ch.name = prefs.getString(prefix + "name", "");
-            ch.id = prefs.getString(prefix + "id", "");
-            ch.tvgName = prefs.getString(prefix + "tvg_name", "");
-            ch.url = prefs.getString(prefix + "url", "");
-            ch.logo = prefs.getString(prefix + "logo", "");
-            ch.group = prefs.getString(prefix + "group", "");
-            ch.language = prefs.getString(prefix + "lang", "");
-            ch.type = prefs.getString(prefix + "type", "");
-            ch.licenseType = prefs.getString(prefix + "lic_type", "");
-            ch.licenseKey = prefs.getString(prefix + "lic_key", "");
-            ch.manifestType = prefs.getString(prefix + "man_type", "");
-            ch.userAgent = prefs.getString(prefix + "ua", "");
-            ch.cookie = prefs.getString(prefix + "cookie", "");
-            ch.catchup = prefs.getString(prefix + "catchup", "");
-            ch.catchupDays = prefs.getString(prefix + "catchup_days", "");
-            ch.catchupSource = prefs.getString(prefix + "catchup_source", "");
-            ch.isFavorite = prefs.getBoolean(prefix + "is_fav", false);
-
-            if (ch.url != null && !ch.url.isEmpty()) {
-                channels.add(ch);
+                    if (ch.url != null && !ch.url.isEmpty()) {
+                        channels.add(ch);
+                    }
+                }
+                prefs.edit().clear().putInt("count", channels.size()).apply();
             }
         }
 
+        // 4. Migrate legacy channels into SQLite DB for instant future access
         if (!channels.isEmpty()) {
-            saveToCache(context, port, channels);
+            dbHelper.saveChannelsForPort(port, channels);
             memoryCache.put(port, new ArrayList<>(channels));
-            // Clear legacy individual keys to save memory & disk
-            prefs.edit().clear().putInt("count", channels.size()).apply();
         }
 
         return channels;
@@ -417,10 +404,11 @@ public class M3UParser {
         }
         File file = new File(context.getCacheDir(), "playlist_" + port + ".json");
 
-        try (FileWriter writer = new FileWriter(file)) {
-            JSONArray array = new JSONArray();
-            if (channels != null) {
-                for (ChannelModel ch : channels) {
+        try (java.io.BufferedWriter writer = new java.io.BufferedWriter(new FileWriter(file))) {
+            writer.write("[");
+            if (channels != null && !channels.isEmpty()) {
+                for (int i = 0; i < channels.size(); i++) {
+                    ChannelModel ch = channels.get(i);
                     JSONObject obj = new JSONObject();
                     obj.put("name", ch.name != null ? ch.name : "");
                     obj.put("id", ch.id != null ? ch.id : "");
@@ -446,10 +434,13 @@ public class M3UParser {
 
                     obj.put("is_fav", ch.isFavorite);
 
-                    array.put(obj);
+                    if (i > 0) {
+                        writer.write(",");
+                    }
+                    writer.write(obj.toString());
                 }
             }
-            writer.write(array.toString());
+            writer.write("]");
         } catch (Exception e) {
             Log.e("M3UParser", "Error saving playlist cache", e);
         }

@@ -18,7 +18,17 @@ import android.content.ServiceConnection;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.net.ConnectivityManager;
+import android.net.LinkAddress;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
+import android.net.wifi.WifiInfo;
+import android.net.wifi.WifiManager;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
@@ -83,6 +93,7 @@ import com.termux.sky.TxController;
 import com.termux.sky.TxStartupChecker;
 import com.termux.sky.TxUtils;
 import com.termux.sky.TxVerify;
+import com.termux.sky.TxPremiumDialogActivity;
 import com.termux.sky.hanaplayer.HanaPlayerActivity;
 import com.termux.sky.plugins_utils.PluginManagerActivity;
 import com.termux.sky.iptv.AutoAppRedirectDialog;
@@ -262,6 +273,8 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
     private TextView overlayDot;
 
+    private TextView proBadgeStatus;
+
     private TextView restartBanner;
 
     private Button button5;
@@ -391,6 +404,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 //        premiumStatus = findViewById(R.id.premium_status);
          storageDot = findViewById(R.id.storage_permission_dot);
          overlayDot = findViewById(R.id.overlay_permission_dot);
+         proBadgeStatus = findViewById(R.id.pro_badge_status);
 
         restartBanner = findViewById(R.id.restartBanner);
 
@@ -1105,7 +1119,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     };
 
     private void updateIpAddress() {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        new Thread(() -> {
             String ipAddress;
             try {
                 ipAddress = getIPAddress();
@@ -1122,28 +1136,96 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
                     }
                 }
             });
-        });
+        }).start();
     }
 
     private String getIPAddress() {
         try {
-            java.util.Enumeration<java.net.NetworkInterface> interfaces =
-                java.net.NetworkInterface.getNetworkInterfaces();
+            // 1. Try WifiManager for active Wi-Fi connection IP address
+            WifiManager wifiManager = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wifiManager != null && wifiManager.isWifiEnabled()) {
+                WifiInfo wifiInfo = wifiManager.getConnectionInfo();
+                if (wifiInfo != null) {
+                    int ipInt = wifiInfo.getIpAddress();
+                    if (ipInt != 0) {
+                        return String.format(java.util.Locale.US, "%d.%d.%d.%d",
+                            (ipInt & 0xff),
+                            (ipInt >> 8 & 0xff),
+                            (ipInt >> 16 & 0xff),
+                            (ipInt >> 24 & 0xff));
+                    }
+                }
+            }
 
-            while (interfaces.hasMoreElements()) {
-                java.net.NetworkInterface networkInterface = interfaces.nextElement();
+            // 2. Try ConnectivityManager active network LinkProperties (Android 6.0+)
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Network activeNetwork = cm.getActiveNetwork();
+                if (activeNetwork != null) {
+                    LinkProperties lp = cm.getLinkProperties(activeNetwork);
+                    if (lp != null) {
+                        for (LinkAddress linkAddress : lp.getLinkAddresses()) {
+                            InetAddress inetAddress = linkAddress.getAddress();
+                            if (!inetAddress.isLoopbackAddress() && inetAddress instanceof Inet4Address) {
+                                String host = inetAddress.getHostAddress();
+                                if (host != null && !host.isEmpty()) {
+                                    return host;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
-                if (!networkInterface.isUp() || networkInterface.isLoopback())
-                    continue;
+            // 3. NetworkInterface iteration with Wi-Fi / Ethernet priority
+            java.util.Enumeration<NetworkInterface> interfacesEnum = NetworkInterface.getNetworkInterfaces();
+            if (interfacesEnum != null) {
+                java.util.List<NetworkInterface> interfaces = java.util.Collections.list(interfacesEnum);
 
-                java.util.Enumeration<java.net.InetAddress> addresses =
-                    networkInterface.getInetAddresses();
+                // Pass 1: Prioritize Wi-Fi and Ethernet interfaces (wlan*, eth*)
+                for (NetworkInterface netInterface : interfaces) {
+                    if (!netInterface.isUp() || netInterface.isLoopback()) continue;
+                    String name = netInterface.getName().toLowerCase(java.util.Locale.US);
+                    if (name.startsWith("wlan") || name.startsWith("eth") || name.contains("wlan") || name.contains("eth")) {
+                        for (InetAddress address : java.util.Collections.list(netInterface.getInetAddresses())) {
+                            if (!address.isLoopbackAddress() && address instanceof Inet4Address) {
+                                String host = address.getHostAddress();
+                                if (host != null && !host.isEmpty()) {
+                                    return host;
+                                }
+                            }
+                        }
+                    }
+                }
 
-                while (addresses.hasMoreElements()) {
-                    java.net.InetAddress address = addresses.nextElement();
+                // Pass 2: Fallback to non-cellular, non-VPN, non-virtual interfaces
+                for (NetworkInterface netInterface : interfaces) {
+                    if (!netInterface.isUp() || netInterface.isLoopback()) continue;
+                    String name = netInterface.getName().toLowerCase(java.util.Locale.US);
+                    if (name.startsWith("rmnet") || name.startsWith("tun") || name.startsWith("dummy")
+                        || name.startsWith("p2p") || name.startsWith("v4-wlan") || name.startsWith("docker")) {
+                        continue;
+                    }
+                    for (InetAddress address : java.util.Collections.list(netInterface.getInetAddresses())) {
+                        if (!address.isLoopbackAddress() && address instanceof Inet4Address) {
+                            String host = address.getHostAddress();
+                            if (host != null && !host.isEmpty()) {
+                                return host;
+                            }
+                        }
+                    }
+                }
 
-                    if (!address.isLoopbackAddress() && address instanceof java.net.Inet4Address) {
-                        return address.getHostAddress();
+                // Pass 3: Final fallback to any valid IPv4 address
+                for (NetworkInterface netInterface : interfaces) {
+                    if (!netInterface.isUp() || netInterface.isLoopback()) continue;
+                    for (InetAddress address : java.util.Collections.list(netInterface.getInetAddresses())) {
+                        if (!address.isLoopbackAddress() && address instanceof Inet4Address) {
+                            String host = address.getHostAddress();
+                            if (host != null && !host.isEmpty()) {
+                                return host;
+                            }
+                        }
                     }
                 }
             }
@@ -1191,15 +1273,9 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         boolean isPremium = TxVerify.isPremium(this);
 
-//        if (isPremium) {
-//            premiumStatus.setVisibility(VISIBLE);
-//            premiumStatus.setText("Active");
-//            premiumStatus.setTextColor(0xFF00C853);
-//        } else {
-//            premiumStatus.setVisibility(GONE);
-//            premiumStatus.setText("Inactive");
-//            premiumStatus.setTextColor(0xFFFF5252);
-//        }
+        if (proBadgeStatus != null) {
+            proBadgeStatus.setVisibility(isPremium ? VISIBLE : GONE);
+        }
     }
 
 
@@ -1239,6 +1315,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     public void onResume() {
         super.onResume();
 
+        updateIpAddress();
         startup.onResumeCheck();
         hanaPlayerViz();
         checkSetupDone();

@@ -2,44 +2,110 @@
 <menu xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
 
+    <!-- 1. PREMIUM SECTION -->
     <item
-        android:id="@+id/menu_auto_play"
-        android:title="Auto-Play"
-        android:icon="@drawable/tx_play"
-        android:checkable="true"
+        android:id="@+id/menu_activate_premium"
+        android:title="Activate Premium"
+        android:icon="@drawable/tx_star"
+        android:orderInCategory="10"
         app:showAsAction="never" />
 
-    <item
-        android:id="@+id/menu_pip_toggle"
-        android:title="Picture-in-Picture (PiP)"
-        android:icon="@drawable/tx_m_minimize"
-        android:checkable="true"
-        app:showAsAction="never" />
+    <!-- 2. PLAYBACK CONTROLS -->
+    <group android:id="@+id/group_playback" android:orderInCategory="20">
+        <item
+            android:id="@+id/menu_auto_play"
+            android:title="Auto-Play on Launch"
+            android:icon="@drawable/tx_autoplay"
+            android:checkable="true"
+            app:showAsAction="never" />
 
-    <item
-        android:title="Sort By"
-        android:icon="@drawable/tx_more"> <menu>
-        <item android:id="@+id/menu_sort_default" android:title="Default (Original)" />
-        <item android:id="@+id/menu_sort_name" android:title="By Channel Name" />
-        <item android:id="@+id/menu_sort_number" android:title="By Channel Number" />
-    </menu>
-    </item>
+        <item
+            android:id="@+id/menu_pip_toggle"
+            android:title="Picture-in-Picture"
+            android:icon="@drawable/tx_pip"
+            android:checkable="true"
+            app:showAsAction="never" />
+    </group>
 
-    <item
-        android:id="@+id/menu_export_fav"
-        android:title="Download Favorites Playlist"
-        android:icon="@android:drawable/ic_menu_save" />
+    <!-- 3. DISPLAY & GUIDE SECTION -->
+    <group android:id="@+id/group_display" android:orderInCategory="30">
+        <item
+            android:id="@+id/menu_grid_settings"
+            android:title="Grid Layout Columns"
+            android:icon="@drawable/tx_multiview"
+            app:showAsAction="never" />
 
-<!--    <item-->
-<!--        android:id="@+id/menu_refetch"-->
-<!--        android:title="Refetch Channels"-->
-<!--        android:icon="@drawable/tx_reload"-->
-<!--        app:showAsAction="never" />-->
+        <item
+            android:id="@+id/menu_epg_settings"
+            android:title="EPG &amp; TV Guide Settings"
+            android:icon="@drawable/tx_epg"
+            app:showAsAction="never" />
 
-    <item
-        android:id="@+id/menu_demo"
-        android:title="Demo!"
-        android:icon="@drawable/tx_reload"
-        app:showAsAction="never"
-        android:visible="false"/>
+        <item
+            android:id="@+id/menu_sort_parent"
+            android:title="Sort Channels"
+            android:icon="@drawable/tx_sort"
+            app:showAsAction="never">
+            <menu>
+                <group android:checkableBehavior="single">
+                    <item
+                        android:id="@+id/menu_sort_default"
+                        android:title="Original Order" />
+                    <item
+                        android:id="@+id/menu_sort_name"
+                        android:title="By Channel Name" />
+                    <item
+                        android:id="@+id/menu_sort_number"
+                        android:title="By Channel Number" />
+                </group>
+            </menu>
+        </item>
+    </group>
+
+    <!-- 4. PLAYLIST ACTIONS -->
+    <group android:id="@+id/group_playlist" android:orderInCategory="40">
+        <item
+            android:id="@+id/menu_refetch_all"
+            android:title="Refresh All Playlists"
+            android:icon="@drawable/tx_reload"
+            app:showAsAction="never" />
+    </group>
+
+    <!-- 5. FAVORITES MANAGEMENT (Contextual) -->
+    <group android:id="@+id/group_favorites" android:orderInCategory="50">
+        <item
+            android:id="@+id/menu_rearrange_fav"
+            android:title="Reorder Favorites"
+            android:icon="@drawable/tx_reorder"
+            android:checkable="true"
+            app:showAsAction="never" />
+
+        <item
+            android:id="@+id/menu_fav_numbers"
+            android:title="Channel Numbering"
+            android:icon="@drawable/tx_more_lined"
+            app:showAsAction="never" />
+
+        <item
+            android:id="@+id/menu_export_fav"
+            android:title="Export Favorites (.m3u)"
+            android:icon="@drawable/tx_save_group"
+            app:showAsAction="never" />
+
+        <item
+            android:id="@+id/menu_clear_fav"
+            android:title="Clear All Favorites"
+            android:icon="@drawable/tx_clear_all"
+            app:showAsAction="never" />
+    </group>
+
+    <!-- 6. SYSTEM SETTINGS -->
+    <group android:id="@+id/group_system" android:orderInCategory="60">
+        <item
+            android:id="@+id/menu_settings"
+            android:title="App Settings"
+            android:icon="@drawable/tx_settings"
+            app:showAsAction="never" />
+    </group>
+
 </menu>

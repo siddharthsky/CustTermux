@@ -71,10 +71,41 @@ public class MultiViewGroupManager {
         if (json == null || json.isEmpty()) return new ArrayList<>();
 
         try {
-            return new Gson().fromJson(json, new TypeToken<List<MultiViewGroup>>() {}.getType());
+            Gson gson = new Gson();
+            List<MultiViewGroup> list = gson.fromJson(json, new TypeToken<List<MultiViewGroup>>() {}.getType());
+            if (list != null) {
+                for (MultiViewGroup g : list) {
+                    sanitizeGroupChannels(g, gson);
+                }
+            }
+            return list != null ? list : new ArrayList<>();
         } catch (Exception e) {
+            Log.e("MultiViewGroupManager", "Error loading saved groups", e);
             return new ArrayList<>();
         }
+    }
+
+    public static void sanitizeGroupChannels(MultiViewGroup g, Gson gson) {
+        if (g == null || g.channels == null) return;
+        List<ChannelModel> sanitized = new ArrayList<>();
+        if (gson == null) gson = new Gson();
+
+        for (Object obj : g.channels) {
+            if (obj instanceof ChannelModel) {
+                sanitized.add((ChannelModel) obj);
+            } else if (obj != null) {
+                try {
+                    String itemJson = gson.toJson(obj);
+                    ChannelModel cm = gson.fromJson(itemJson, ChannelModel.class);
+                    if (cm != null) {
+                        sanitized.add(cm);
+                    }
+                } catch (Exception e) {
+                    Log.e("MultiViewGroupManager", "Failed to sanitize channel object", e);
+                }
+            }
+        }
+        g.channels = sanitized;
     }
 
     public static void deleteGroup(Context ctx, String id) {

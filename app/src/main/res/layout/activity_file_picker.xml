@@ -41,9 +41,12 @@
 
             <ImageButton
                 android:id="@+id/btnNewFolder"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:focusable="true"
+                android:clickable="true"
+                android:padding="8dp"
+                android:background="@drawable/golden_focus_selector"
                 android:src="@android:drawable/ic_menu_add"
                 android:contentDescription="New Folder"
                 app:tint="#00E676"
@@ -51,18 +54,24 @@
 
             <ImageButton
                 android:id="@+id/btnSafPicker"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:focusable="true"
+                android:clickable="true"
+                android:padding="8dp"
+                android:background="@drawable/golden_focus_selector"
                 android:src="@android:drawable/ic_menu_agenda"
                 android:contentDescription="SAF USB Picker"
                 app:tint="#00B0FF" />
 
             <ImageButton
                 android:id="@+id/btnRefreshDrives"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:focusable="true"
+                android:clickable="true"
+                android:padding="8dp"
+                android:background="@drawable/golden_focus_selector"
                 android:src="@android:drawable/stat_notify_sync"
                 android:contentDescription="Refresh Storage"
                 app:tint="#FFD600" />
@@ -78,6 +87,9 @@
         android:layout_weight="1"
         android:choiceMode="singleChoice"
         android:focusable="true"
+        android:focusableInTouchMode="true"
+        android:listSelector="@drawable/golden_focus_selector"
+        android:drawSelectorOnTop="true"
         android:divider="#2C2C2C"
         android:dividerHeight="1dp"
         android:paddingHorizontal="16dp"
@@ -103,7 +115,9 @@
             android:layout_marginEnd="8dp"
             android:text="CANCEL"
             android:textColor="#FFB7C5"
-            android:backgroundTint="#2C2C2C"
+            android:focusable="true"
+            android:clickable="true"
+            android:background="@drawable/golden_focus_selector"
             android:letterSpacing="0.05"
             android:textStyle="bold" />
 
@@ -114,8 +128,10 @@
             android:layout_weight="1"
             android:layout_marginStart="8dp"
             android:text="PASTE HERE"
-            android:textColor="#121212"
-            android:backgroundTint="#FFB7C5"
+            android:textColor="#FFB7C5"
+            android:focusable="true"
+            android:clickable="true"
+            android:background="@drawable/golden_focus_selector"
             android:letterSpacing="0.05"
             android:textStyle="bold" />
 

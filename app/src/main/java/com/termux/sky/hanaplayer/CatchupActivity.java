@@ -248,13 +248,23 @@ public class CatchupActivity extends AppCompatActivity {
                 List<EpgProgram> finalEpg = new ArrayList<>();
 
                 if (response != null && response.epg != null) {
-                    for (EpgProgram program : response.epg) {
+                    Gson gson = new Gson();
+                    for (Object itemObj : response.epg) {
+                        EpgProgram program = null;
+                        if (itemObj instanceof EpgProgram) {
+                            program = (EpgProgram) itemObj;
+                        } else if (itemObj != null) {
+                            try {
+                                program = gson.fromJson(gson.toJson(itemObj), EpgProgram.class);
+                            } catch (Exception ignored) {}
+                        }
+                        if (program == null) continue;
+
                         long start = program.startEpoch < 100000000000L ? program.startEpoch * 1000 : program.startEpoch;
                         long end = program.endEpoch < 100000000000L ? program.endEpoch * 1000 : program.endEpoch;
                         program.startEpoch = start;
                         program.endEpoch = end;
 
-                        
                         if (start <= currentTime) {
                             parsedEpg.add(program);
                         }
