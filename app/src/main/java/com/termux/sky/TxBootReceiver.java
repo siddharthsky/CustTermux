@@ -113,7 +113,7 @@ public class TxBootReceiver extends BroadcastReceiver {
         //     }, 5000);
         // }
 
-        if (background && autoStart) {
+        if (background) {
             androidx.work.Constraints constraints = new androidx.work.Constraints.Builder()
                 .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
                 .build();
