@@ -17,6 +17,7 @@ public class Plugin {
     public Boolean updatable;
     public Boolean experimental;
     public String version;
+    public String changelog;
     public String start;
     public Boolean tool;
     public Boolean app_start_url;

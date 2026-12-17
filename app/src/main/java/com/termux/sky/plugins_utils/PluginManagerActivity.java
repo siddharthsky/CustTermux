@@ -21,6 +21,7 @@ import android.text.InputType;
 import android.text.TextUtils;
 import android.util.Log;
 import android.util.Patterns;
+import android.util.TypedValue;
 import android.view.ContextThemeWrapper;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -33,6 +34,7 @@ import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -161,6 +163,7 @@ public class PluginManagerActivity extends AppCompatActivity {
         emptyStateContainer = findViewById(R.id.emptyStateContainer);
         repoLinkText = findViewById(R.id.repoLinkText);
 
+        PluginUpdateChecker.preloadCache(this);
         list = PluginStorage.load(this);
 
         adapter = new PluginAdapter(this, list, this::loginPlugin, this::updatePlugin, this::watchPlugin, this::supportPlugin, this::deletePlugin );
@@ -200,9 +203,8 @@ public class PluginManagerActivity extends AppCompatActivity {
         checkRestartRequired();
         refreshPluginList();
         PluginUpdateChecker.checkUpdatesAsync(this, (hasUpdates, ports) -> {
-            if (adapter != null) {
-                adapter.notifyDataSetChanged();
-            }
+            if (isFinishing() || isDestroyed() || adapter == null) return;
+            adapter.refreshUpdateIndicators();
         });
     }
 
@@ -656,6 +658,7 @@ public class PluginManagerActivity extends AppCompatActivity {
                 }
 
                 list.remove(position);
+                PluginUpdateChecker.clearPluginState(this, plugin.port);
                 PluginStorage.save(this, list);
                 adapter.notifyItemRemoved(position);
 
@@ -783,77 +786,155 @@ public class PluginManagerActivity extends AppCompatActivity {
         showProgress("Checking for plugin updates...");
 
         new Thread(() -> {
-            Plugin latestPlugin = PluginUpdateChecker.fetchRemotePlugin(plugin.port, plugin.experimental);
-            final Plugin fetchedLatest = latestPlugin;
+            Plugin fetchedLatest = PluginUpdateChecker.fetchRemotePlugin(plugin.port, plugin.experimental);
+            Integer remoteCode = (fetchedLatest != null)
+                ? PluginUpdateChecker.parseVersionCode(fetchedLatest.version)
+                : null;
+
+            if (fetchedLatest != null) {
+                PluginUpdateChecker.updateCachedRemoteVersion(
+                    PluginManagerActivity.this,
+                    plugin.port,
+                    plugin.experimental,
+                    remoteCode
+                );
+            }
 
             runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
                 hideProgress();
 
-                String currentVer = (plugin.version != null && !plugin.version.trim().isEmpty()) ? plugin.version.trim() : "N/A";
-                String latestVer = (fetchedLatest != null && fetchedLatest.version != null && !fetchedLatest.version.trim().isEmpty())
-                        ? fetchedLatest.version.trim() : currentVer;
+                Integer localCode = PluginUpdateChecker.parseVersionCode(plugin.version);
+                String currentVer = (localCode != null) ? String.valueOf(localCode) : "N/A";
+                String latestVer = (remoteCode != null) ? String.valueOf(remoteCode) : "N/A";
 
                 StringBuilder msg = new StringBuilder();
                 msg.append(plugin.title).append(" (Port: ").append(plugin.port).append(")\n\n");
                 msg.append("Installed Version: ").append(currentVer).append("\n");
                 msg.append("Latest Version: ").append(latestVer);
 
-                if (!currentVer.equals("N/A") && currentVer.equalsIgnoreCase(latestVer)) {
+                if (localCode != null && remoteCode != null && localCode >= remoteCode) {
                     msg.append("\n\nYou already have the latest version installed.");
+                }
+
+                if (fetchedLatest != null && fetchedLatest.changelog != null && !fetchedLatest.changelog.trim().isEmpty()) {
+                    String formattedChangelog = fetchedLatest.changelog.trim()
+                            .replace("\\n", "\n")
+                            .replace("/n", "\n");
+                    msg.append("\n\n📋 What's New:\n").append(formattedChangelog);
                 }
 
                 msg.append("\n\n⚠️ Warning: Updating will replace plugin files. User data (such as login sessions and favorites) might be reset or lost during the update process.");
 
+                ScrollView scrollView = new ScrollView(PluginManagerActivity.this);
+                scrollView.setFocusable(true);
+                scrollView.setFocusableInTouchMode(true);
+
+                TextView textView = new TextView(PluginManagerActivity.this);
+                int padPx = (int) (20 * getResources().getDisplayMetrics().density);
+                textView.setPadding(padPx, padPx, padPx, padPx);
+                textView.setText(msg.toString());
+                textView.setTextColor(0xFFFFFFFF);
+                textView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                textView.setLineSpacing(0, 1.2f);
+                textView.setFocusable(true);
+
+                scrollView.addView(textView);
+
                 new AlertDialog.Builder(PluginManagerActivity.this, R.style.GoldenFocusDialogTheme)
                     .setTitle("Update Plugin?")
-                    .setMessage(msg.toString())
-                    .setPositiveButton("Update", (d, w) -> {
-                        PluginUpdateChecker.markUpdated(plugin.port);
-                        if (fetchedLatest != null) {
-                            if (fetchedLatest.title != null) plugin.title = fetchedLatest.title;
-                            if (fetchedLatest.version != null) plugin.version = fetchedLatest.version;
-                            if (fetchedLatest.repo != null) plugin.repo = fetchedLatest.repo;
-                            if (fetchedLatest.repo_branch != null) plugin.repo_branch = fetchedLatest.repo_branch;
-                            if (fetchedLatest.bin_download != null) plugin.bin_download = fetchedLatest.bin_download;
-                            if (fetchedLatest.playlist != null) plugin.playlist = fetchedLatest.playlist;
-                            if (fetchedLatest.playlist_h != null) plugin.playlist_h = fetchedLatest.playlist_h;
-                            if (fetchedLatest.server_check_url != null) plugin.server_check_url = fetchedLatest.server_check_url;
-                            if (fetchedLatest.login_url != null) plugin.login_url = fetchedLatest.login_url;
-                            if (fetchedLatest.watch_url != null) plugin.watch_url = fetchedLatest.watch_url;
-                            if (fetchedLatest.support_url != null) plugin.support_url = fetchedLatest.support_url;
-                            if (fetchedLatest.pkg != null) plugin.pkg = fetchedLatest.pkg;
-                            if (fetchedLatest.post_install_script != null) plugin.post_install_script = fetchedLatest.post_install_script;
-                            if (fetchedLatest.uninstall_script != null) plugin.uninstall_script = fetchedLatest.uninstall_script;
-                            if (fetchedLatest.updatable != null) plugin.updatable = fetchedLatest.updatable;
-                            if (fetchedLatest.start != null) plugin.start = fetchedLatest.start;
-                            if (fetchedLatest.tool != null) plugin.tool = fetchedLatest.tool;
-                            if (fetchedLatest.app_start_url != null) plugin.app_start_url = fetchedLatest.app_start_url;
-                            if (fetchedLatest.experimental != null) plugin.experimental = fetchedLatest.experimental;
-
-                            PluginStorage.save(PluginManagerActivity.this, list);
-                            adapter.notifyItemChanged(position);
-                        }
-
-                        performPluginUpdateExecution(plugin);
-                    })
+                    .setView(scrollView)
+                    .setPositiveButton("Update", (d, w) ->
+                        performPluginUpdateExecution(plugin, fetchedLatest)
+                    )
                     .setNegativeButton("Cancel", null)
                     .show();
             });
         }).start();
     }
 
-    private void performPluginUpdateExecution(Plugin plugin) {
+    private void performPluginUpdateExecution(Plugin plugin, Plugin fetchedLatest) {
         if (plugin == null) return;
+
+        // Resolve target install parameters without mutating the stored plugin yet
+        String targetRepo = (fetchedLatest != null && fetchedLatest.repo != null) ? fetchedLatest.repo : plugin.repo;
+        String targetRepoBranch = (fetchedLatest != null && fetchedLatest.repo_branch != null) ? fetchedLatest.repo_branch : plugin.repo_branch;
+        String targetStart = (fetchedLatest != null && fetchedLatest.start != null) ? fetchedLatest.start : plugin.start;
+        String targetBinDownload = (fetchedLatest != null && fetchedLatest.bin_download != null) ? fetchedLatest.bin_download : plugin.bin_download;
+        String targetPostInstall = (fetchedLatest != null && fetchedLatest.post_install_script != null) ? fetchedLatest.post_install_script : plugin.post_install_script;
+        String[] targetPkg = (fetchedLatest != null && fetchedLatest.pkg != null) ? fetchedLatest.pkg : plugin.pkg;
+
+        final Context appCtx = getApplicationContext();
+
         setupManager.initPlugin(
             plugin.port,
-            plugin.repo,
-            plugin.repo_branch,
-            plugin.start,
-            plugin.bin_download,
-            plugin.post_install_script,
-            plugin.pkg
+            targetRepo,
+            targetRepoBranch,
+            targetStart,
+            targetBinDownload,
+            targetPostInstall,
+            targetPkg,
+            () -> {
+                // Commit metadata and clear indicator only after download & extraction succeed
+                if (fetchedLatest != null) {
+                    mergePluginFields(plugin, fetchedLatest);
+                    PluginStorage.save(appCtx, list);
+                }
+
+                PluginUpdateChecker.markUpdated(appCtx, plugin.port, plugin.version);
+
+                if (!isFinishing() && !isDestroyed() && adapter != null) {
+                    int idx = findPluginPositionByPort(plugin.port);
+                    if (idx != -1) {
+                        adapter.notifyItemChanged(idx);
+                    } else {
+                        adapter.refreshUpdateIndicators();
+                    }
+                    Toast.makeText(PluginManagerActivity.this, plugin.title + " updated", Toast.LENGTH_SHORT).show();
+                }
+            }
         );
     }
+
+    private void mergePluginFields(Plugin target, Plugin source) {
+        if (target == null || source == null) return;
+        if (source.title != null) target.title = source.title;
+        if (source.version != null) target.version = source.version;
+        if (source.changelog != null) target.changelog = source.changelog;
+        if (source.repo != null) target.repo = source.repo;
+        if (source.repo_branch != null) target.repo_branch = source.repo_branch;
+        if (source.bin_download != null) target.bin_download = source.bin_download;
+        if (source.playlist != null) target.playlist = source.playlist;
+        if (source.playlist_h != null) target.playlist_h = source.playlist_h;
+        if (source.server_check_url != null) target.server_check_url = source.server_check_url;
+        if (source.login_url != null) target.login_url = source.login_url;
+        if (source.watch_url != null) target.watch_url = source.watch_url;
+        if (source.support_url != null) target.support_url = source.support_url;
+        if (source.pkg != null) target.pkg = source.pkg;
+        if (source.post_install_script != null) target.post_install_script = source.post_install_script;
+        if (source.uninstall_script != null) target.uninstall_script = source.uninstall_script;
+        if (source.updatable != null) target.updatable = source.updatable;
+        if (source.start != null) target.start = source.start;
+        if (source.tool != null) target.tool = source.tool;
+        if (source.app_start_url != null) target.app_start_url = source.app_start_url;
+        if (target.experimental == null && source.experimental != null) {
+            target.experimental = source.experimental;
+        }
+    }
+
+    private int findPluginPositionByPort(int port) {
+        if (list == null) return -1;
+        for (int i = 0; i < list.size(); i++) {
+            Plugin p = list.get(i);
+            if (p != null && p.port == port) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+
+
 
     private void watchPlugin(Plugin plugin, int position) {
 

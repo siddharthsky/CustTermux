@@ -35,6 +35,18 @@
                     android:textSize="16sp"
                     android:textStyle="bold" />
 
+                <View
+                    android:id="@+id/updateDot"
+                    android:layout_width="8dp"
+                    android:layout_height="8dp"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/plugin_update_dot"
+                    android:clickable="false"
+                    android:focusable="false"
+                    android:importantForAccessibility="no"
+                    android:visibility="gone"
+                    tools:visibility="visible" />
+
                 <TextView
                     android:id="@+id/experimentalBadge"
                     android:layout_width="wrap_content"
@@ -175,7 +187,7 @@
                 android:layout_height="32dp"
                 android:layout_marginEnd="8dp"
                 android:background="@drawable/tv_plugin_add_btn"
-                android:backgroundTint="#FF9800"
+                android:backgroundTint="#4CAF50"
                 android:contentDescription="Update Available"
                 android:focusable="true"
                 android:padding="6dp"

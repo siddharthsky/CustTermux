@@ -36,6 +36,7 @@ import com.termux.sky.play_master.ExoPlayerActivityDRM;
 import com.termux.sky.play_master.GenericWebActivity;
 import com.termux.sky.plugins_utils.Plugin;
 import com.termux.sky.plugins_utils.PluginStorage;
+import com.termux.sky.plugins_utils.PluginUpdateChecker;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -94,12 +95,9 @@ public class PlugDRM extends AppCompatActivity {
                     break;
                 }
             }
-            if (foundVer != null && !foundVer.trim().isEmpty()) {
-                String verStr = foundVer.trim();
-                if (!verStr.toLowerCase().startsWith("v")) {
-                    verStr = "v" + verStr;
-                }
-                versionBadge.setText(verStr);
+            Integer parsedVer = PluginUpdateChecker.parseVersionCode(foundVer);
+            if (parsedVer != null) {
+                versionBadge.setText("v" + parsedVer);
                 versionBadge.setVisibility(View.VISIBLE);
             } else {
                 versionBadge.setVisibility(View.GONE);

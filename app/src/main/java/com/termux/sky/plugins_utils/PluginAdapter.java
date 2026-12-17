@@ -24,6 +24,8 @@ import java.util.concurrent.Executors;
 
 public class PluginAdapter extends RecyclerView.Adapter<PluginAdapter.VH> {
 
+    public static final String PAYLOAD_UPDATE_INDICATOR = "payload_update_indicator";
+
     private static final int MENU_LOGIN = 1;
     private static final int MENU_UPDATE = 2;
     private static final int MENU_SUPPORT = 3;
@@ -72,11 +74,26 @@ public class PluginAdapter extends RecyclerView.Adapter<PluginAdapter.VH> {
         this.deleteListener = listener;
     }
 
+    public void refreshUpdateIndicators() {
+        if (!list.isEmpty()) {
+            notifyItemRangeChanged(0, list.size(), PAYLOAD_UPDATE_INDICATOR);
+        }
+    }
+
     @NonNull
     @Override
     public VH onCreateViewHolder(@NonNull ViewGroup p, int v) {
         return new VH(LayoutInflater.from(ctx)
             .inflate(R.layout.plugin_manager_items, p, false));
+    }
+
+    @Override
+    public void onBindViewHolder(@NonNull VH h, int pos, @NonNull List<Object> payloads) {
+        if (!payloads.isEmpty() && payloads.contains(PAYLOAD_UPDATE_INDICATOR)) {
+            bindUpdateIndicator(h, list.get(pos));
+            return;
+        }
+        super.onBindViewHolder(h, pos, payloads);
     }
 
     @Override
@@ -91,19 +108,7 @@ public class PluginAdapter extends RecyclerView.Adapter<PluginAdapter.VH> {
             h.experimentalBadge.setVisibility(View.GONE);
         }
 
-        boolean hasUpdate = PluginUpdateChecker.isUpdateAvailable(current.port);
-        if (hasUpdate) {
-            h.updateAvailableBtn.setVisibility(View.VISIBLE);
-            h.updateAvailableBtn.setOnClickListener(v -> {
-                int adapterPos = h.getAdapterPosition();
-                if (adapterPos != RecyclerView.NO_POSITION && updateListener != null) {
-                    updateListener.onUpdate(current, adapterPos);
-                }
-            });
-        } else {
-            h.updateAvailableBtn.setVisibility(View.GONE);
-            h.updateAvailableBtn.setOnClickListener(null);
-        }
+        bindUpdateIndicator(h, current);
 
         if (Boolean.TRUE.equals(current.playlist_h)) {
             h.playlist.setText("playlist.m3u8");
@@ -271,6 +276,27 @@ public class PluginAdapter extends RecyclerView.Adapter<PluginAdapter.VH> {
         });
     }
 
+    private void bindUpdateIndicator(@NonNull VH h, Plugin current) {
+        boolean hasUpdate = PluginUpdateChecker.isUpdateAvailable(current);
+
+        if (h.updateDot != null) {
+            h.updateDot.setVisibility(hasUpdate ? View.VISIBLE : View.GONE);
+        }
+
+        if (hasUpdate) {
+            h.updateAvailableBtn.setVisibility(View.VISIBLE);
+            h.updateAvailableBtn.setOnClickListener(v -> {
+                int adapterPos = h.getAdapterPosition();
+                if (adapterPos != RecyclerView.NO_POSITION && updateListener != null) {
+                    updateListener.onUpdate(current, adapterPos);
+                }
+            });
+        } else {
+            h.updateAvailableBtn.setVisibility(View.GONE);
+            h.updateAvailableBtn.setOnClickListener(null);
+        }
+    }
+
     private String getDisplayName(String url) {
         if (url == null) return "";
 
@@ -299,12 +325,14 @@ public class PluginAdapter extends RecyclerView.Adapter<PluginAdapter.VH> {
     static class VH extends RecyclerView.ViewHolder {
 
         TextView name, experimentalBadge, status, playlist, watchBtnText;
+        View updateDot;
         ImageButton settingsBtn, updateAvailableBtn;
         LinearLayout watch, login;
 
         VH(View v) {
             super(v);
             name = v.findViewById(R.id.pluginName);
+            updateDot = v.findViewById(R.id.updateDot);
             experimentalBadge = v.findViewById(R.id.experimentalBadge);
             status = v.findViewById(R.id.pluginStatus);
             playlist = v.findViewById(R.id.pluginPlaylist);

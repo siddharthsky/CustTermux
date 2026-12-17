@@ -48,6 +48,12 @@ public class PluginSetupManager {
 
     public void initPlugin(int port, String repoUrl, String repoBranch, String startComm,
                            String binDownloadURL, String postInstallScript, String[] pkgs) {
+        initPlugin(port, repoUrl, repoBranch, startComm, binDownloadURL, postInstallScript, pkgs, null);
+    }
+
+    public void initPlugin(int port, String repoUrl, String repoBranch, String startComm,
+                           String binDownloadURL, String postInstallScript, String[] pkgs,
+                           Runnable onSuccess) {
 
         String folderName = String.valueOf(port);
 
@@ -62,20 +68,22 @@ public class PluginSetupManager {
 
         executor.execute(() -> {
             try {
-                if (pkgs != null && pkgs.length > 0) {
-                    installRequiredPackages(pkgs, pluginDir, port);
-                }
                 boolean hasBin = binDownloadURL != null && !binDownloadURL.trim().isEmpty() && !binDownloadURL.equalsIgnoreCase("empty_url");
                 boolean hasRepo = repoUrl != null && !repoUrl.trim().isEmpty() && !repoUrl.equalsIgnoreCase("empty_url");
+                boolean hasPostInstall = postInstallScript != null && !postInstallScript.trim().isEmpty();
 
                 if (!hasBin && !hasRepo) {
                     Log.d(TAG, "No download URLs provided. Skipping download/extraction.");
                     if (startComm != null && !startComm.trim().isEmpty() && !startComm.equalsIgnoreCase("none")) {
                         createRunScript(pluginDir, port, startComm);
                     }
-                    if (postInstallScript != null && !postInstallScript.trim().isEmpty()) {
-                        postInstall(postInstallScript, pluginDir, port);
+                    if (pkgs != null && pkgs.length > 0) {
+                        installRequiredPackages(pkgs, pluginDir, port);
                     }
+                    if (hasPostInstall && !postInstall(postInstallScript, pluginDir, port)) {
+                        return;
+                    }
+                    notifySuccess(onSuccess);
                     return;
                 }
 
@@ -92,9 +100,18 @@ public class PluginSetupManager {
                     createRunScript(pluginDir, port, startComm);
                     hideProgress();
 
-                    if (postInstallScript != null && !postInstallScript.trim().isEmpty()) {
-                        postInstall(postInstallScript, pluginDir, port);
+                    if (pkgs != null && pkgs.length > 0) {
+                        installRequiredPackages(pkgs, pluginDir, port);
                     }
+                    if (hasPostInstall) {
+                        if (!postInstall(postInstallScript, pluginDir, port)) {
+                            return;
+                        }
+                    } else {
+                        restart_request();
+                    }
+
+                    notifySuccess(onSuccess);
                     return;
                 }
 
@@ -130,11 +147,18 @@ public class PluginSetupManager {
                 createRunScript(pluginDir, port, startComm);
                 hideProgress();
 
-                if (postInstallScript != null && !postInstallScript.trim().isEmpty()) {
-                    postInstall(postInstallScript, pluginDir, port);
+                if (pkgs != null && pkgs.length > 0) {
+                    installRequiredPackages(pkgs, pluginDir, port);
+                }
+                if (hasPostInstall) {
+                    if (!postInstall(postInstallScript, pluginDir, port)) {
+                        return;
+                    }
+                } else {
+                    restart_request();
                 }
 
-                restart_request();
+                notifySuccess(onSuccess);
 
             } catch (Exception e) {
                 handleError("Plugin install failed", e);
@@ -272,13 +296,13 @@ public class PluginSetupManager {
         return repo + "/archive/refs/heads/main.zip";
     }
 
-    private void postInstall(String postInstallScript, File pluginDir, int port) {
+    private boolean postInstall(String postInstallScript, File pluginDir, int port) {
         try {
             File postFile = new File(pluginDir, ".post_install_script.sh");
             String scriptContent = postInstallScript.trim();
 
             if (scriptContent.toLowerCase().startsWith("http://") ||
-                    scriptContent.toLowerCase().startsWith("https://")) {
+                scriptContent.toLowerCase().startsWith("https://")) {
                 showProgress("Downloading script...");
                 downloadFile(scriptContent, postFile);
                 hideProgress();
@@ -296,9 +320,11 @@ public class PluginSetupManager {
             postFile.setExecutable(true);
             run_post_script(pluginDir, port);
             restart_request();
+            return true;
 
         } catch (Exception e) {
             handleError("Post-install setup failed", e);
+            return false;
         }
     }
 
@@ -311,7 +337,7 @@ public class PluginSetupManager {
                 File tempUninstallFile = new File(cacheDir, "uninstall_" + port + ".sh");
 
                 if (scriptContent.toLowerCase().startsWith("http://") ||
-                        scriptContent.toLowerCase().startsWith("https://")) {
+                    scriptContent.toLowerCase().startsWith("https://")) {
                     showProgress("Downloading uninstall script...");
                     downloadFile(scriptContent, tempUninstallFile);
                     hideProgress();
@@ -561,6 +587,12 @@ public class PluginSetupManager {
     private void handleError(String message, Exception e) {
         if (callback != null) {
             mainHandler.post(() -> callback.onError(message, e));
+        }
+    }
+
+    private void notifySuccess(Runnable onSuccess) {
+        if (onSuccess != null) {
+            mainHandler.post(onSuccess);
         }
     }
 }

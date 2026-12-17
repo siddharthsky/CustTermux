@@ -71,6 +71,8 @@ public class TermuxApplication extends Application {
         if (isTermuxFilesDirectoryAccessible) {
             TermuxShellEnvironment.writeEnvironmentToFile(this);
         }
+
+        com.termux.sky.plugins_utils.PluginUpdateChecker.checkUpdatesAsync(getApplicationContext(), null);
     }
 
     public static void setLogConfig(Context context) {

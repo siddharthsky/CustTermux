@@ -20,28 +20,30 @@ public class PluginUtils {
     public static Plugin parse(String json) {
         if (json == null || json.trim().isEmpty()) return null;
         try {
-            JSONObject o = new JSONObject(json);
+            String sanitized = sanitizeJson(json);
+            JSONObject o = new JSONObject(sanitized);
 
             Plugin p = new Plugin();
-            p.title = o.optString("title", "");
-            p.tool = o.has("tool") && o.getBoolean("tool");
-            p.app_start_url = o.has("app_start_url") && o.getBoolean("app_start_url");
-            p.repo = o.has("repo") ? o.getString("repo") : null;
-            p.repo_branch = o.has("repo_branch") ? o.getString("repo_branch") : null;
-            p.bin_download = o.has("bin_download") ? o.getString("bin_download") : null;
-            p.port = o.optInt("port", 0);
-            p.playlist = o.has("playlist") ? o.getString("playlist") : null;
-            p.playlist_h = o.has("playlist_h") && o.getBoolean("playlist_h");
-            p.server_check_url = o.has("server_check_url") ? o.getString("server_check_url") : null;
-            p.watch_url = o.has("watch_url") ? o.getString("watch_url") : null;
-            p.login_url = o.has("login_url") ? o.getString("login_url") : null;
-            p.support_url = o.has("support_url") ? o.getString("support_url") : null;
-            p.post_install_script = o.has("post_install_script") ? o.getString("post_install_script") : null;
-            p.uninstall_script = o.has("uninstall_script") ? o.getString("uninstall_script") : null;
-            p.updatable = o.has("updatable") && o.getBoolean("updatable");
-            p.experimental = o.has("experimental") && o.getBoolean("experimental");
-            p.version = o.has("version") ? o.getString("version") : null;
-            p.start = o.has("start") ? o.getString("start") : null;
+            p.title = (!o.isNull("title")) ? o.optString("title", "") : "";
+            p.tool = Boolean.TRUE.equals(parseOptionalBoolean(o, "tool"));
+            p.app_start_url = Boolean.TRUE.equals(parseOptionalBoolean(o, "app_start_url"));
+            p.repo = parseOptionalString(o, "repo");
+            p.repo_branch = parseOptionalString(o, "repo_branch");
+            p.bin_download = parseOptionalString(o, "bin_download");
+            p.port = (!o.isNull("port")) ? o.optInt("port", 0) : 0;
+            p.playlist = parseOptionalString(o, "playlist");
+            p.playlist_h = Boolean.TRUE.equals(parseOptionalBoolean(o, "playlist_h"));
+            p.server_check_url = parseOptionalString(o, "server_check_url");
+            p.watch_url = parseOptionalString(o, "watch_url");
+            p.login_url = parseOptionalString(o, "login_url");
+            p.support_url = parseOptionalString(o, "support_url");
+            p.post_install_script = parseOptionalString(o, "post_install_script");
+            p.uninstall_script = parseOptionalString(o, "uninstall_script");
+            p.updatable = Boolean.TRUE.equals(parseOptionalBoolean(o, "updatable"));
+            p.experimental = parseOptionalBoolean(o, "experimental");
+            p.version = parseOptionalVersion(o, "version");
+            p.changelog = parseOptionalString(o, "changelog");
+            p.start = parseOptionalString(o, "start");
 
             if (o.has("pkg") && !o.isNull("pkg")) {
                 Object pkgObj = o.get("pkg");
@@ -49,7 +51,7 @@ public class PluginUtils {
                     JSONArray arr = (JSONArray) pkgObj;
                     p.pkg = new String[arr.length()];
                     for (int i = 0; i < arr.length(); i++) {
-                        p.pkg[i] = arr.getString(i).trim();
+                        p.pkg[i] = arr.optString(i, "").trim();
                     }
                 } else if (pkgObj instanceof String) {
                     String raw = ((String) pkgObj).trim();
@@ -65,6 +67,43 @@ public class PluginUtils {
             Log.e(TAG, "Error parsing plugin JSON: " + e.getMessage());
             return null;
         }
+    }
+
+    private static String parseOptionalString(JSONObject o, String key) {
+        if (!o.has(key) || o.isNull(key)) return null;
+        String val = o.optString(key, null);
+        if (val == null || "null".equalsIgnoreCase(val.trim())) return null;
+        return val;
+    }
+
+    private static Boolean parseOptionalBoolean(JSONObject o, String key) {
+        if (!o.has(key) || o.isNull(key)) return null;
+        Object raw = o.opt(key);
+        if (raw instanceof Boolean) {
+            return (Boolean) raw;
+        }
+        if (raw instanceof String) {
+            String s = ((String) raw).trim();
+            if ("true".equalsIgnoreCase(s)) return Boolean.TRUE;
+            if ("false".equalsIgnoreCase(s)) return Boolean.FALSE;
+        }
+        return null;
+    }
+
+    private static String sanitizeJson(String json) {
+        if (json == null) return null;
+        String s = json.trim();
+        return s.replaceAll(",\\s*([}\\]])", "$1");
+    }
+
+    private static String parseOptionalVersion(JSONObject o, String key) {
+        if (!o.has(key) || o.isNull(key)) return null;
+        String raw = o.optString(key, "");
+        if (raw.trim().isEmpty() || "null".equalsIgnoreCase(raw.trim())) {
+            return null;
+        }
+        Integer parsed = PluginUpdateChecker.parseVersionCode(raw);
+        return parsed != null ? String.valueOf(parsed) : null;
     }
 
     public static boolean isRunning(String urlStr, Boolean tool) {
