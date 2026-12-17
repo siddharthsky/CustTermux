@@ -71,8 +71,41 @@ public class EpgManager {
     private static final LruCache<String, List<EpgProgramItem>> memoryCache = new LruCache<>(2000);
     private static final LruCache<String, List<String>> candidateKeysCache = new LruCache<>(2000);
     private static volatile boolean isSyncing = false;
+    private static final Set<EpgStateListener> stateListeners = new java.util.concurrent.CopyOnWriteArraySet<>();
     private static final Handler mainHandler = new Handler(Looper.getMainLooper());
     private static final ExecutorService executor = Executors.newSingleThreadExecutor();
+
+    public interface EpgStateListener {
+        void onEpgSyncStateChanged(boolean isSyncing);
+    }
+
+    public static boolean isSyncing() {
+        return isSyncing;
+    }
+
+    public static void addStateListener(EpgStateListener listener) {
+        if (listener != null) {
+            stateListeners.add(listener);
+            boolean currentSyncing = isSyncing;
+            mainHandler.post(() -> listener.onEpgSyncStateChanged(currentSyncing));
+        }
+    }
+
+    public static void removeStateListener(EpgStateListener listener) {
+        if (listener != null) {
+            stateListeners.remove(listener);
+        }
+    }
+
+    private static void notifyStateListeners(boolean syncing) {
+        mainHandler.post(() -> {
+            for (EpgStateListener l : stateListeners) {
+                try {
+                    l.onEpgSyncStateChanged(syncing);
+                } catch (Exception ignored) {}
+            }
+        });
+    }
 
     private static void notifyCallbackOnMainThread(EpgSyncCallback callback) {
         if (callback != null) {
@@ -97,7 +130,10 @@ public class EpgManager {
     }
 
     public static void syncEpgIfNeeded(Context context, boolean forceRefresh, EpgSyncCallback callback) {
-        if (isSyncing) return;
+        if (isSyncing) {
+            notifyStateListeners(true);
+            return;
+        }
 
         SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
         long lastFetch = prefs.getLong(KEY_LAST_FETCH, 0);
@@ -107,17 +143,20 @@ public class EpgManager {
         boolean isExpired = (System.currentTimeMillis() - lastFetch) > cacheExpiryMs
                 || (lastFetch > 0 && isDifferentDay(lastFetch, System.currentTimeMillis()));
 
-        if (!forceRefresh && db.hasPrograms() && !isExpired) {
+        if (!forceRefresh && !isExpired) {
+            notifyStateListeners(false);
             notifyCallbackOnMainThread(callback);
             return;
         }
 
         isSyncing = true;
+        notifyStateListeners(true);
         executor.execute(() -> {
             try {
                 Set<String> allUrls = collectAllEpgUrls(context);
                 if (allUrls.isEmpty()) {
                     Log.d(TAG, "No EPG URLs found in any playlist.");
+                    prefs.edit().putLong(KEY_LAST_FETCH, System.currentTimeMillis()).apply();
                     return;
                 }
 
@@ -141,19 +180,21 @@ public class EpgManager {
                         candidateKeysCache.evictAll();
                     }
 
-                    prefs.edit().putLong(KEY_LAST_FETCH, System.currentTimeMillis()).apply();
                     Log.d(TAG, "EPG synced into SQLite successfully.");
                 }
+
+                prefs.edit().putLong(KEY_LAST_FETCH, System.currentTimeMillis()).apply();
 
                 // Clean legacy epg_cache.json if present
                 File legacyCache = new File(context.getFilesDir(), CACHE_FILE_NAME);
                 if (legacyCache.exists()) {
                     legacyCache.delete();
                 }
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 Log.e(TAG, "EPG sync failed", e);
             } finally {
                 isSyncing = false;
+                notifyStateListeners(false);
                 notifyCallbackOnMainThread(callback);
             }
         });

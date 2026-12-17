@@ -300,6 +300,7 @@ public class PlugDRM extends AppCompatActivity {
         intent.putExtra("user_agent", channel.userAgent);
         intent.putExtra("manifest_type", channel.manifestType);
         intent.putExtra("plugin_port", port);
+        intent.putExtra("from_plugin_player", true);
         startActivity(intent);
     }
 

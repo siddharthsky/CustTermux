@@ -19,8 +19,17 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.speech.RecognizerIntent;
 import android.text.Editable;
+import android.text.InputType;
+import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.util.TypedValue;
+import android.view.inputmethod.EditorInfo;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicInteger;
 import android.util.Log;
 import android.view.ContextThemeWrapper;
 import android.view.Gravity;
@@ -77,11 +86,15 @@ import com.termux.sky.plugin_parser.PlaylistManager;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
@@ -103,6 +116,43 @@ public class HanaPlayerActivity extends AppCompatActivity {
     private EditText searchBox;
     private String currentSearchQuery = "";
 
+    private LinearLayout searchWrapper;
+    private LinearLayout searchInputPill;
+    private ImageButton btnSearchClear;
+    private ImageButton btnVoiceSearch;
+    private TextView btnSearchScope;
+    private TextView searchCountBadge;
+    private HorizontalScrollView recentSearchScroll;
+    private ChipGroup recentSearchChipGroup;
+    private TextView emptySearchStateView;
+
+    private boolean searchAllScope = false;
+    private final Handler searchDebounceHandler = new Handler(Looper.getMainLooper());
+    private Runnable searchDebounceRunnable;
+    private final AtomicInteger filterGeneration = new AtomicInteger(0);
+
+    private static final long SEARCH_DEBOUNCE_MS = 150L;
+    private static final String RECENT_SEARCHES_KEY = "recent_searches_v1";
+    private static final int MAX_RECENT_SEARCHES = 6;
+
+    private final ActivityResultLauncher<Intent> voiceSearchLauncher =
+        registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(),
+            result -> {
+                if (result.getResultCode() == RESULT_OK && result.getData() != null) {
+                    ArrayList<String> matches = result.getData()
+                        .getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+                    if (matches != null && !matches.isEmpty() && searchBox != null) {
+                        String spoken = matches.get(0).trim();
+                        searchBox.setText(spoken);
+                        searchBox.setSelection(spoken.length());
+                        saveRecentSearch(spoken);
+                        triggerFilter(false);
+                    }
+                }
+            }
+        );
+
     private SharedPreferences prefs;
 
     private boolean isLaunch = true;
@@ -119,7 +169,22 @@ public class HanaPlayerActivity extends AppCompatActivity {
     private int currentSortMode = 0;
     private boolean isRearrangeMode = false;
     private int selectedMovePosition = -1;
+    private int originalMovePosition = -1;
+    private int dragStartPosition = -1;
+    private int dragCurrentPosition = -1;
+    private boolean isTouchDragging = false;
+    private int lastConsumedRearrangeKeyCode = KeyEvent.KEYCODE_UNKNOWN;
+
+    // Multi-step Undo stack (stores ordered URL snapshots)
+    private final Deque<List<String>> rearrangeUndoStack = new ArrayDeque<>();
+
+    // Upgraded Rearrange Action Bar views
+    private LinearLayout rearrangeBar;
     private TextView rearrangeBanner;
+    private TextView btnRearrangeUndo;
+    private TextView btnRearrangeJump;
+    private TextView btnRearrangeDone;
+    private androidx.recyclerview.widget.ItemTouchHelper itemTouchHelper;
     private RecyclerView recyclerView;
 
     private AlertDialog serverInitDialog;
@@ -154,7 +219,10 @@ public class HanaPlayerActivity extends AppCompatActivity {
     private TextView epgNowBadge;
     private TextView proBadge;
 
+    private FrameLayout epgHeaderLeftContainer;
     private TextView epgHeaderLeftLabel;
+    private ProgressBar epgHeaderLeftSpinner;
+    private EpgManager.EpgStateListener epgStateListener;
     private EpgGuideAdapter.SyncedHorizontalScrollView epgHeaderScroll;
     private FrameLayout epgRulerFrame;
     private View epgHeaderNowTick;
@@ -299,6 +367,9 @@ public class HanaPlayerActivity extends AppCompatActivity {
         currentSortMode = prefs.getInt("sort_mode", 0);
         isEpgGuideMode = prefs.getBoolean("epg_guide_layout", false) && TxVerify.isPremium(this);
 
+        epgStateListener = this::updateEpgHeaderLoadingState;
+        EpgManager.addStateListener(epgStateListener);
+
         float density = getResources().getDisplayMetrics().density;
 
         root = new LinearLayout(this);
@@ -441,75 +512,11 @@ public class HanaPlayerActivity extends AppCompatActivity {
         updateRemapButtonVisibility();
 
 
-        rearrangeBanner = new TextView(this);
-        rearrangeBanner.setText("Rearrange Mode ON: Long-press to drag (Phone) or select to move (TV)");
-        rearrangeBanner.setBackgroundColor(Color.parseColor("#FFD700"));
-        rearrangeBanner.setTextColor(Color.BLACK);
-        rearrangeBanner.setTextSize(15);
-        rearrangeBanner.setPadding(20, 15, 20, 15);
-        rearrangeBanner.setGravity(Gravity.CENTER);
-        rearrangeBanner.setTypeface(null, Typeface.BOLD);
-        rearrangeBanner.setVisibility(View.GONE);
-        root.addView(rearrangeBanner);
+        rearrangeBar = createRearrangeActionBar(density);
+        root.addView(rearrangeBar);
 
 
-        FrameLayout searchContainer = new FrameLayout(this);
-        searchContainer.setVisibility(View.GONE);
-
-        LinearLayout.LayoutParams containerParams = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        );
-        int horizontalMargin = (int) (16 * density);
-        int topMargin = (int) (8 * density);
-        int bottomMargin = (int) (16 * density);
-        containerParams.setMargins(horizontalMargin, topMargin, horizontalMargin, bottomMargin);
-        searchContainer.setLayoutParams(containerParams);
-
-        searchBox = new EditText(this);
-        searchBox.setHint("Search channels...");
-        searchBox.setHintTextColor(Color.LTGRAY);
-        searchBox.setTextColor(Color.WHITE);
-        searchBox.setSingleLine(true);
-        searchBox.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15f);
-
-        int paddingSides = (int) (20 * density);
-        int paddingTopBottom = (int) (12 * density);
-        int paddingRightClear = (int) (50 * density);
-        searchBox.setPadding(paddingSides, paddingTopBottom, paddingRightClear, paddingTopBottom);
-
-        GradientDrawable searchBg = new GradientDrawable();
-        searchBg.setColor(Color.parseColor("#1E2738"));
-        searchBg.setCornerRadius(50f * density);
-        searchBox.setBackground(searchBg);
-
-        ImageButton btnClear = new ImageButton(this);
-        btnClear.setImageResource(R.drawable.tx_cancel_r);
-        btnClear.setColorFilter(Color.GRAY);
-        btnClear.setBackgroundResource(R.drawable.img_btn_selector);
-        btnClear.setVisibility(View.GONE);
-
-        int btnSize = (int) (40 * density);
-        FrameLayout.LayoutParams clearBtnParams = new FrameLayout.LayoutParams(btnSize, btnSize);
-        clearBtnParams.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
-        clearBtnParams.rightMargin = (int) (8 * density);
-        btnClear.setLayoutParams(clearBtnParams);
-        searchBox.addTextChangedListener(new TextWatcher() {
-            @Override
-            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override
-            public void onTextChanged(CharSequence s, int start, int before, int count) {
-                currentSearchQuery = s.toString();
-                btnClear.setVisibility(s.length() > 0 ? View.VISIBLE : View.GONE);
-                applyGroupFilter();
-            }
-            @Override
-            public void afterTextChanged(Editable s) {}
-        });
-        btnClear.setOnClickListener(v -> searchBox.setText(""));
-        searchContainer.addView(searchBox);
-        searchContainer.addView(btnClear);
-        root.addView(searchContainer);
+        root.addView(createSearchSection(density));
 
 
         HorizontalScrollView chipScroll = new HorizontalScrollView(this);
@@ -549,6 +556,37 @@ public class HanaPlayerActivity extends AppCompatActivity {
         root.addView(epgHeaderBar);
         root.addView(loadingView);
 
+        emptySearchStateView = new TextView(this);
+        emptySearchStateView.setVisibility(View.GONE);
+        emptySearchStateView.setTextColor(Color.parseColor("#FFD700"));
+        emptySearchStateView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        emptySearchStateView.setGravity(Gravity.CENTER);
+        emptySearchStateView.setPadding((int) (16 * density), (int) (12 * density), (int) (16 * density), (int) (12 * density));
+        emptySearchStateView.setFocusable(true);
+        emptySearchStateView.setClickable(true);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            emptySearchStateView.setForeground(getTvFocusBorder(this));
+        }
+        GradientDrawable emptyBg = new GradientDrawable();
+        emptyBg.setColor(Color.parseColor("#1A2336"));
+        emptyBg.setCornerRadius(12f * density);
+        emptySearchStateView.setBackground(emptyBg);
+        LinearLayout.LayoutParams emptyLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        emptyLp.setMargins((int) (14 * density), (int) (6 * density), (int) (14 * density), (int) (6 * density));
+        emptySearchStateView.setLayoutParams(emptyLp);
+        emptySearchStateView.setOnClickListener(v -> {
+            if (!searchAllScope) {
+                searchAllScope = true;
+                updateSearchScopeUi();
+                triggerFilter(false);
+            } else {
+                if (searchBox != null) searchBox.setText("");
+            }
+        });
+        root.addView(emptySearchStateView);
+
         recyclerView = new RecyclerView(this);
         int savedColumns = prefs.getInt("grid_columns", 0);
         int spanCount;
@@ -578,61 +616,119 @@ public class HanaPlayerActivity extends AppCompatActivity {
         recyclerView.setLayoutParams(rvParams);
         root.addView(recyclerView);
 
-        androidx.recyclerview.widget.ItemTouchHelper touchHelper = new androidx.recyclerview.widget.ItemTouchHelper(
-            new androidx.recyclerview.widget.ItemTouchHelper.SimpleCallback(
-                androidx.recyclerview.widget.ItemTouchHelper.UP | androidx.recyclerview.widget.ItemTouchHelper.DOWN |
-                    androidx.recyclerview.widget.ItemTouchHelper.LEFT | androidx.recyclerview.widget.ItemTouchHelper.RIGHT, 0) {
+        recyclerView.addOnScrollListener(new RecyclerView.OnScrollListener() {
+            @Override
+            public void onScrollStateChanged(@NonNull RecyclerView rv, int newState) {
+                if (newState == RecyclerView.SCROLL_STATE_DRAGGING && searchBox != null && searchBox.hasFocus()) {
+                    hideKeyboard(searchBox);
+                }
+            }
+        });
+
+        itemTouchHelper = new androidx.recyclerview.widget.ItemTouchHelper(
+            new androidx.recyclerview.widget.ItemTouchHelper.Callback() {
 
                 @Override
-                public boolean onMove(@NonNull RecyclerView recyclerView, @NonNull RecyclerView.ViewHolder viewHolder, @NonNull RecyclerView.ViewHolder target) {
+                public int getMovementFlags(@NonNull RecyclerView rv, @NonNull RecyclerView.ViewHolder viewHolder) {
+                    if (!isRearrangeMode || !selectedPorts.contains("Favorites") || currentSortMode != 0) {
+                        return 0;
+                    }
+                    int dragFlags = (rv.getLayoutManager() instanceof GridLayoutManager)
+                        ? (androidx.recyclerview.widget.ItemTouchHelper.UP
+                            | androidx.recyclerview.widget.ItemTouchHelper.DOWN
+                            | androidx.recyclerview.widget.ItemTouchHelper.LEFT
+                            | androidx.recyclerview.widget.ItemTouchHelper.RIGHT)
+                        : (androidx.recyclerview.widget.ItemTouchHelper.UP
+                            | androidx.recyclerview.widget.ItemTouchHelper.DOWN);
+                    return makeMovementFlags(dragFlags, 0);
+                }
+
+                @Override
+                public boolean isLongPressDragEnabled() {
+                    return isRearrangeMode
+                        && selectedPorts.contains("Favorites")
+                        && currentSortMode == 0
+                        && currentSearchQuery.isEmpty()
+                        && selectedMovePosition == -1;
+                }
+
+                @Override
+                public boolean isItemViewSwipeEnabled() {
+                    return false;
+                }
+
+                @Override
+                public boolean onMove(@NonNull RecyclerView rv,
+                                      @NonNull RecyclerView.ViewHolder viewHolder,
+                                      @NonNull RecyclerView.ViewHolder target) {
                     int from = viewHolder.getBindingAdapterPosition();
                     int to = target.getBindingAdapterPosition();
-
                     if (from == RecyclerView.NO_POSITION || to == RecyclerView.NO_POSITION || from == to) {
                         return false;
                     }
 
-                    if (from < to) {
-                        for (int i = from; i < to; i++) {
-                            Collections.swap(displayList, i, i + 1);
-                        }
-                    } else {
-                        for (int i = from; i > to; i--) {
-                            Collections.swap(displayList, i, i - 1);
-                        }
-                    }
-
-                    adapter.notifyItemMoved(from, to);
+                    moveChannelInList(from, to);
+                    dragCurrentPosition = to;
+                    rv.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+                    updateRearrangeBanner();
                     return true;
                 }
 
                 @Override
-                public void onSwiped(@NonNull RecyclerView.ViewHolder viewHolder, int direction) {
-                }
+                public void onSwiped(@NonNull RecyclerView.ViewHolder viewHolder, int direction) {}
 
                 @Override
                 public void onSelectedChanged(RecyclerView.ViewHolder viewHolder, int actionState) {
                     super.onSelectedChanged(viewHolder, actionState);
                     if (actionState == androidx.recyclerview.widget.ItemTouchHelper.ACTION_STATE_DRAG && viewHolder != null) {
-                        viewHolder.itemView.animate().scaleX(1.06f).scaleY(1.06f).alpha(0.8f).setDuration(150).start();
+                        int pos = viewHolder.getBindingAdapterPosition();
+                        if (pos == RecyclerView.NO_POSITION) return;
+
+                        isTouchDragging = true;
+                        dragStartPosition = pos;
+                        dragCurrentPosition = pos;
+                        pushUndoSnapshot();
+
+                        viewHolder.itemView.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+                        viewHolder.itemView.animate()
+                            .scaleX(1.06f)
+                            .scaleY(1.06f)
+                            .alpha(0.9f)
+                            .translationZ(12f * density)
+                            .setDuration(120)
+                            .start();
+                        updateRearrangeBanner();
                     }
                 }
 
                 @Override
-                public void clearView(@NonNull RecyclerView recyclerView, @NonNull RecyclerView.ViewHolder viewHolder) {
-                    super.clearView(recyclerView, viewHolder);
-                    viewHolder.itemView.animate().scaleX(1.0f).scaleY(1.0f).alpha(1.0f).setDuration(150).start();
-                    if (selectedPorts.contains("Favorites") && currentSortMode == 0) {
-                        saveCustomFavoritesOrder();
-                    }
-                }
+                public void clearView(@NonNull RecyclerView rv, @NonNull RecyclerView.ViewHolder viewHolder) {
+                    super.clearView(rv, viewHolder);
+                    viewHolder.itemView.animate()
+                        .scaleX(1.0f)
+                        .scaleY(1.0f)
+                        .alpha(1.0f)
+                        .translationZ(0f)
+                        .setDuration(120)
+                        .start();
 
-                @Override
-                public boolean isLongPressDragEnabled() {
-                    return isRearrangeMode && selectedPorts.contains("Favorites") && currentSortMode == 0 && currentSearchQuery.isEmpty();
+                    if (isTouchDragging) {
+                        isTouchDragging = false;
+                        if (dragStartPosition != -1 && dragCurrentPosition != -1 && dragStartPosition != dragCurrentPosition) {
+                            saveCustomFavoritesOrder(
+                                Math.min(dragStartPosition, dragCurrentPosition),
+                                Math.max(dragStartPosition, dragCurrentPosition)
+                            );
+                        } else if (!rearrangeUndoStack.isEmpty()) {
+                            rearrangeUndoStack.pop();
+                        }
+                        dragStartPosition = -1;
+                        dragCurrentPosition = -1;
+                        updateRearrangeBanner();
+                    }
                 }
             });
-        touchHelper.attachToRecyclerView(recyclerView);
+        itemTouchHelper.attachToRecyclerView(recyclerView);
 
         FrameLayout adContainer = new FrameLayout(this);
         adContainer.setId(R.id.ad_container);
@@ -929,79 +1025,400 @@ public class HanaPlayerActivity extends AppCompatActivity {
     }
 
 
+    private boolean isTvOrRemoteMode() {
+        return TxUtils.isTVDevice(this) || isTv(this) || isBluetoothRemoteConnected();
+    }
+
+    private LinearLayout createRearrangeActionBar(float density) {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding((int) (14 * density), (int) (8 * density), (int) (12 * density), (int) (8 * density));
+
+        GradientDrawable barBg = new GradientDrawable();
+        barBg.setColor(Color.parseColor("#1A2236"));
+        barBg.setStroke((int) (1.5f * density), Color.parseColor("#FFD700"));
+        bar.setBackground(barBg);
+        bar.setVisibility(View.GONE);
+
+        rearrangeBanner = new TextView(this);
+        rearrangeBanner.setTextColor(Color.parseColor("#FFD700"));
+        rearrangeBanner.setTextSize(13.5f);
+        rearrangeBanner.setTypeface(null, Typeface.BOLD);
+        rearrangeBanner.setMaxLines(2);
+        rearrangeBanner.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        textLp.rightMargin = (int) (8 * density);
+        bar.addView(rearrangeBanner, textLp);
+
+        btnRearrangeJump = createRearrangePillButton("# Jump", "#26324A", Color.WHITE, density);
+        btnRearrangeJump.setVisibility(View.GONE);
+        btnRearrangeJump.setOnClickListener(v -> showMoveToPositionDialog());
+        bar.addView(btnRearrangeJump);
+
+        btnRearrangeUndo = createRearrangePillButton("Undo", "#26324A", Color.WHITE, density);
+        btnRearrangeUndo.setVisibility(View.GONE);
+        btnRearrangeUndo.setOnClickListener(v -> undoLastRearrange());
+        bar.addView(btnRearrangeUndo);
+
+        btnRearrangeDone = createRearrangePillButton("Done", "#FFD700", Color.BLACK, density);
+        btnRearrangeDone.setOnClickListener(v -> setRearrangeMode(false));
+        bar.addView(btnRearrangeDone);
+
+        updateRearrangeBanner();
+        return bar;
+    }
+
+    private TextView createRearrangePillButton(String label, String bgHex, int textColor, float density) {
+        TextView btn = new TextView(this);
+        btn.setText(label);
+        btn.setTextColor(textColor);
+        btn.setTextSize(12.5f);
+        btn.setTypeface(null, Typeface.BOLD);
+        btn.setGravity(Gravity.CENTER);
+        btn.setFocusable(true);
+        btn.setClickable(true);
+        btn.setPadding((int) (12 * density), (int) (6 * density), (int) (12 * density), (int) (6 * density));
+
+        GradientDrawable normal = new GradientDrawable();
+        normal.setColor(Color.parseColor(bgHex));
+        normal.setCornerRadius(16f * density);
+
+        GradientDrawable focused = new GradientDrawable();
+        focused.setColor(Color.parseColor(bgHex));
+        focused.setCornerRadius(16f * density);
+        focused.setStroke((int) (2 * density), Color.WHITE);
+
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[]{android.R.attr.state_focused}, focused);
+        states.addState(new int[]{}, normal);
+        btn.setBackground(states);
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        lp.leftMargin = (int) (6 * density);
+        btn.setLayoutParams(lp);
+        return btn;
+    }
+
+    private void updateRearrangeBanner() {
+        if (rearrangeBanner == null) return;
+        boolean isTvInput = isTvOrRemoteMode();
+
+        if (isTouchDragging && dragCurrentPosition >= 0 && dragCurrentPosition < displayList.size()) {
+            ChannelModel ch = displayList.get(dragCurrentPosition);
+            rearrangeBanner.setText("Moving: " + ch.name + "  →  #" + (dragCurrentPosition + 1));
+        } else if (selectedMovePosition >= 0 && selectedMovePosition < displayList.size()) {
+            ChannelModel ch = displayList.get(selectedMovePosition);
+            if (isTvInput) {
+                rearrangeBanner.setText("Moving: " + ch.name + " (#" + (selectedMovePosition + 1)
+                    + ")  •  D-Pad: Move  •  CH±: Fast Jump  •  OK: Drop  •  Back: Cancel");
+            } else {
+                rearrangeBanner.setText("Selected: " + ch.name + " (#" + (selectedMovePosition + 1)
+                    + ")  •  Tap destination slot or use # Jump");
+            }
+        } else {
+            if (isTvInput) {
+                rearrangeBanner.setText("Reorder Mode  •  Press OK on a channel to pick up  •  Back to finish");
+            } else {
+                rearrangeBanner.setText("Reorder Mode  •  Hold & drag channels, or tap to swap positions");
+            }
+        }
+
+        if (btnRearrangeUndo != null) {
+            btnRearrangeUndo.setVisibility(rearrangeUndoStack.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+        if (btnRearrangeJump != null) {
+            boolean showJump = selectedMovePosition >= 0 && selectedMovePosition < displayList.size();
+            btnRearrangeJump.setVisibility(showJump ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void setRearrangeMode(boolean enable) {
+        if (enable && (!selectedPorts.contains("Favorites") || currentSortMode != 0)) {
+            Toast.makeText(this, "Switch to Favorites (Default sort) to reorder", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        if (enable == isRearrangeMode) return;
+        isRearrangeMode = enable;
+
+        if (enable) {
+            rearrangeUndoStack.clear();
+            selectedMovePosition = -1;
+            originalMovePosition = -1;
+
+            // Auto-clear search & reset group filter to "All" so full fav order stays intact
+            boolean needsReload = false;
+            if (isSearchOpen()) {
+                closeSearch(false);
+                needsReload = true;
+            }
+            if (!selectedGroups.contains("All")) {
+                selectedGroups.clear();
+                selectedGroups.add("All");
+                if (groupChipGroup != null) {
+                    for (int i = 0; i < groupChipGroup.getChildCount(); i++) {
+                        View c = groupChipGroup.getChildAt(i);
+                        if (c instanceof Chip) {
+                            ((Chip) c).setChecked("All".equals(c.getTag()));
+                        }
+                    }
+                }
+                needsReload = true;
+            }
+            if (needsReload) {
+                applyGroupFilter();
+            }
+
+            if (rearrangeBar != null) rearrangeBar.setVisibility(View.VISIBLE);
+            updateRearrangeBanner();
+
+            // On TV, move focus directly into the list for immediate rearranging
+            if (isTvOrRemoteMode() && recyclerView != null && !displayList.isEmpty()) {
+                recyclerView.post(() -> {
+                    RecyclerView.ViewHolder vh = recyclerView.findViewHolderForAdapterPosition(0);
+                    if (vh != null) vh.itemView.requestFocus();
+                });
+            }
+        } else {
+            if (selectedMovePosition != -1) {
+                commitSelectedMove(false);
+            }
+            selectedMovePosition = -1;
+            originalMovePosition = -1;
+            isTouchDragging = false;
+            if (adapter != null) adapter.setMovingPosition(-1);
+            if (rearrangeBar != null) rearrangeBar.setVisibility(View.GONE);
+            Toast.makeText(this, "Favorites order saved", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void pushUndoSnapshot() {
+        List<String> snap = new ArrayList<>(displayList.size());
+        for (ChannelModel cm : displayList) {
+            if (cm.url != null) snap.add(cm.url);
+        }
+        if (rearrangeUndoStack.size() >= 15) {
+            rearrangeUndoStack.removeLast();
+        }
+        rearrangeUndoStack.push(snap);
+    }
+
+    private void undoLastRearrange() {
+        if (rearrangeUndoStack.isEmpty()) return;
+        if (selectedMovePosition != -1) {
+            cancelSelectedMove();
+        }
+        List<String> prevUrls = rearrangeUndoStack.pop();
+        Map<String, Integer> orderMap = new HashMap<>(prevUrls.size());
+        for (int i = 0; i < prevUrls.size(); i++) {
+            orderMap.put(prevUrls.get(i), i);
+        }
+        Collections.sort(displayList, (a, b) -> {
+            Integer iaObj = orderMap.get(a.url);
+            int ia = iaObj != null ? iaObj : Integer.MAX_VALUE;
+            Integer ibObj = orderMap.get(b.url);
+            int ib = ibObj != null ? ibObj : Integer.MAX_VALUE;
+            return Integer.compare(ia, ib);
+        });
+        RecyclerView.Adapter<?> activeAdapter = getActiveChannelAdapter();
+        if (activeAdapter != null) activeAdapter.notifyDataSetChanged();
+        saveCustomFavoritesOrder(-1, -1);
+        updateRearrangeBanner();
+        Toast.makeText(this, "Reverted last move", Toast.LENGTH_SHORT).show();
+    }
+
+    private RecyclerView.Adapter<?> getActiveChannelAdapter() {
+        return (isEpgGuideMode && epgAdapter != null) ? epgAdapter : adapter;
+    }
+
+    private void moveChannelInList(int from, int to) {
+        if (from == to || from < 0 || to < 0 || from >= displayList.size() || to >= displayList.size()) return;
+        ChannelModel moved = displayList.remove(from);
+        displayList.add(to, moved);
+        RecyclerView.Adapter<?> activeAdapter = getActiveChannelAdapter();
+        if (activeAdapter != null) {
+            activeAdapter.notifyItemMoved(from, to);
+        }
+    }
+
+    private void commitSelectedMove(boolean showToast) {
+        int droppedPos = selectedMovePosition;
+        int origPos = originalMovePosition;
+        selectedMovePosition = -1;
+        originalMovePosition = -1;
+
+        if (adapter != null) adapter.setMovingPosition(-1);
+
+        if (origPos != -1 && droppedPos != origPos) {
+            saveCustomFavoritesOrder(Math.min(origPos, droppedPos), Math.max(origPos, droppedPos));
+            if (recyclerView != null) {
+                recyclerView.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+            }
+            if (showToast) {
+                Toast.makeText(this, "Moved to #" + (droppedPos + 1), Toast.LENGTH_SHORT).show();
+            }
+        } else if (!rearrangeUndoStack.isEmpty()) {
+            // Nothing changed, drop the unused snapshot
+            rearrangeUndoStack.pop();
+        }
+
+        updateRearrangeBanner();
+        if (recyclerView != null && droppedPos >= 0) {
+            recyclerView.post(() -> {
+                RecyclerView.ViewHolder vh = recyclerView.findViewHolderForAdapterPosition(droppedPos);
+                if (vh != null) vh.itemView.requestFocus();
+            });
+        }
+    }
+
+    private void cancelSelectedMove() {
+        int currentPos = selectedMovePosition;
+        int revertPos = originalMovePosition;
+        selectedMovePosition = -1;
+        originalMovePosition = -1;
+
+        if (currentPos != -1 && revertPos != -1 && currentPos != revertPos) {
+            moveChannelInList(currentPos, revertPos);
+        }
+        if (!rearrangeUndoStack.isEmpty()) {
+            rearrangeUndoStack.pop();
+        }
+        if (adapter != null) adapter.setMovingPosition(-1);
+        updateRearrangeBanner();
+        Toast.makeText(this, "Move cancelled", Toast.LENGTH_SHORT).show();
+
+        int focusTarget = (revertPos >= 0) ? revertPos : currentPos;
+        if (recyclerView != null && focusTarget >= 0) {
+            recyclerView.scrollToPosition(focusTarget);
+            recyclerView.post(() -> {
+                RecyclerView.ViewHolder vh = recyclerView.findViewHolderForAdapterPosition(focusTarget);
+                if (vh != null) vh.itemView.requestFocus();
+            });
+        }
+    }
+
+    private void showMoveToPositionDialog() {
+        if (selectedMovePosition < 0 || selectedMovePosition >= displayList.size()) return;
+        ChannelModel ch = displayList.get(selectedMovePosition);
+        int total = displayList.size();
+
+        EditText input = new EditText(this);
+        input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        input.setHint("1 to " + total);
+        input.setText(String.valueOf(selectedMovePosition + 1));
+        input.setSelection(input.getText().length());
+        input.setTextColor(Color.WHITE);
+        input.setHintTextColor(Color.GRAY);
+
+        new AlertDialog.Builder(this, R.style.GoldenFocusDialogTheme)
+            .setTitle("Move \"" + ch.name + "\" to position")
+            .setMessage("Enter a slot number between 1 and " + total)
+            .setView(input)
+            .setPositiveButton("Move", (d, w) -> {
+                try {
+                    int targetPos = Math.max(0, Math.min(total - 1, Integer.parseInt(input.getText().toString().trim()) - 1));
+                    if (targetPos != selectedMovePosition) {
+                        int from = selectedMovePosition;
+                        moveChannelInList(from, targetPos);
+                        selectedMovePosition = targetPos;
+                        if (adapter != null) adapter.updateMovingPositionOnly(targetPos);
+                    }
+                    commitSelectedMove(true);
+                    if (recyclerView != null) recyclerView.scrollToPosition(targetPos);
+                } catch (NumberFormatException ignored) {}
+            })
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
+
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        // Swallow the matching ACTION_UP so OK/BACK doesn't double-trigger onClick or onBackPressed
+        if (lastConsumedRearrangeKeyCode != KeyEvent.KEYCODE_UNKNOWN
+            && event.getKeyCode() == lastConsumedRearrangeKeyCode) {
+            if (event.getAction() == KeyEvent.ACTION_UP) {
+                lastConsumedRearrangeKeyCode = KeyEvent.KEYCODE_UNKNOWN;
+            }
+            return true;
+        }
+
+        if (event.getAction() == KeyEvent.ACTION_DOWN && event.getKeyCode() == KeyEvent.KEYCODE_SEARCH) {
+            if (!isSearchOpen()) toggleSearch();
+            else if (searchBox != null) searchBox.requestFocus();
+            return true;
+        }
+
         if (isRearrangeMode && selectedMovePosition != -1 && event.getAction() == KeyEvent.ACTION_DOWN) {
             int keyCode = event.getKeyCode();
-            int newPos = selectedMovePosition;
-
             int spanCount = 1;
             if (recyclerView != null && recyclerView.getLayoutManager() instanceof GridLayoutManager) {
                 spanCount = ((GridLayoutManager) recyclerView.getLayoutManager()).getSpanCount();
             }
+            int fastJumpStep = isEpgGuideMode ? 8 : Math.max(spanCount * 2, 4);
+            int newPos = selectedMovePosition;
+            boolean isMoveKey = false;
 
-            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
-                newPos--;
-            } else if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                newPos++;
+            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT && !isEpgGuideMode) {
+                newPos = Math.max(0, selectedMovePosition - 1);
+                isMoveKey = true;
+            } else if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT && !isEpgGuideMode) {
+                newPos = Math.min(displayList.size() - 1, selectedMovePosition + 1);
+                isMoveKey = true;
             } else if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-                newPos -= spanCount;
+                newPos = Math.max(0, selectedMovePosition - spanCount);
+                isMoveKey = true;
             } else if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
-                newPos += spanCount;
-            } else if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
-                int droppedPos = selectedMovePosition;
-                selectedMovePosition = -1;
-                adapter.setMovingPosition(-1);
-                saveCustomFavoritesOrder();
-                Toast.makeText(this, "New arrangement saved", Toast.LENGTH_SHORT).show();
-                if (recyclerView != null) {
-                    recyclerView.post(() -> {
-                        RecyclerView.ViewHolder vh = recyclerView.findViewHolderForAdapterPosition(droppedPos);
-                        if (vh != null) vh.itemView.requestFocus();
-                    });
-                }
+                newPos = Math.min(displayList.size() - 1, selectedMovePosition + spanCount);
+                isMoveKey = true;
+            } else if (keyCode == KeyEvent.KEYCODE_CHANNEL_UP
+                || keyCode == KeyEvent.KEYCODE_PAGE_UP
+                || keyCode == KeyEvent.KEYCODE_MEDIA_REWIND) {
+                newPos = Math.max(0, selectedMovePosition - fastJumpStep);
+                isMoveKey = true;
+            } else if (keyCode == KeyEvent.KEYCODE_CHANNEL_DOWN
+                || keyCode == KeyEvent.KEYCODE_PAGE_DOWN
+                || keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) {
+                newPos = Math.min(displayList.size() - 1, selectedMovePosition + fastJumpStep);
+                isMoveKey = true;
+            } else if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER
+                || keyCode == KeyEvent.KEYCODE_ENTER
+                || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+                lastConsumedRearrangeKeyCode = keyCode;
+                commitSelectedMove(true);
                 return true;
             } else if (keyCode == KeyEvent.KEYCODE_BACK) {
-                int canceledPos = selectedMovePosition;
-                selectedMovePosition = -1;
-                adapter.setMovingPosition(-1);
-                Toast.makeText(this, "Move cancelled", Toast.LENGTH_SHORT).show();
-                if (recyclerView != null) {
-                    recyclerView.post(() -> {
-                        RecyclerView.ViewHolder vh = recyclerView.findViewHolderForAdapterPosition(canceledPos);
-                        if (vh != null) vh.itemView.requestFocus();
-                    });
-                }
+                lastConsumedRearrangeKeyCode = keyCode;
+                cancelSelectedMove();
+                return true;
+            } else if (keyCode == KeyEvent.KEYCODE_MENU || keyCode == KeyEvent.KEYCODE_INFO) {
+                lastConsumedRearrangeKeyCode = keyCode;
+                showMoveToPositionDialog();
                 return true;
             }
 
-            if (newPos >= 0 && newPos < displayList.size() && newPos != selectedMovePosition) {
-                int from = selectedMovePosition;
-                int to = newPos;
-
-                if (from < to) {
-                    for (int i = from; i < to; i++) {
-                        Collections.swap(displayList, i, i + 1);
+            if (isMoveKey) {
+                if (newPos != selectedMovePosition) {
+                    int from = selectedMovePosition;
+                    moveChannelInList(from, newPos);
+                    selectedMovePosition = newPos;
+                    if (!isEpgGuideMode && adapter != null) {
+                        adapter.updateMovingPositionOnly(newPos);
                     }
-                } else {
-                    for (int i = from; i > to; i--) {
-                        Collections.swap(displayList, i, i - 1);
+                    updateRearrangeBanner();
+
+                    if (recyclerView != null) {
+                        recyclerView.scrollToPosition(newPos);
+                        final int targetFocusPos = newPos;
+                        recyclerView.post(() -> {
+                            RecyclerView.ViewHolder vh = recyclerView.findViewHolderForAdapterPosition(targetFocusPos);
+                            if (vh != null) vh.itemView.requestFocus();
+                        });
                     }
                 }
-
-                selectedMovePosition = to;
-                adapter.updateMovingPositionOnly(to);
-                adapter.notifyItemMoved(from, to);
-
-                if (recyclerView != null) {
-                    recyclerView.scrollToPosition(to);
-                    recyclerView.post(() -> {
-                        RecyclerView.ViewHolder vh = recyclerView.findViewHolderForAdapterPosition(to);
-                        if (vh != null) {
-                            vh.itemView.requestFocus();
-                        }
-                    });
-                }
+                // Always consume movement keys while holding a channel (prevents focus escape at edges!)
                 return true;
             }
         }
@@ -1130,18 +1547,45 @@ public class HanaPlayerActivity extends AppCompatActivity {
         }
     }
 
-    private void saveCustomFavoritesOrder() {
-        List<String> orderedUrls = new ArrayList<>();
+    private void saveCustomFavoritesOrder(int changedStart, int changedEnd) {
+        List<String> visibleUrls = new ArrayList<>(displayList.size());
+        Set<String> visibleSet = new HashSet<>(displayList.size());
         for (ChannelModel cm : displayList) {
-            if (cm.url != null && !orderedUrls.contains(cm.url)) {
-                orderedUrls.add(cm.url);
+            if (cm.url != null && visibleSet.add(cm.url)) {
+                visibleUrls.add(cm.url);
             }
         }
-        prefs.edit().putString("fav_order", android.text.TextUtils.join(",", orderedUrls)).apply();
+
+        // Preserve any existing favorite URLs not currently in displayList
+        String existingStr = prefs.getString("fav_order", "");
+        if (!existingStr.isEmpty()) {
+            for (String url : existingStr.split(",")) {
+                if (!url.isEmpty() && visibleSet.add(url)) {
+                    visibleUrls.add(url);
+                }
+            }
+        }
+
+        prefs.edit().putString("fav_order", android.text.TextUtils.join(",", visibleUrls)).apply();
+
         if (selectedPorts.contains("Favorites")) {
             currentPortChannels = new ArrayList<>(displayList);
+            PlaylistManager.currentList = currentPortChannels;
+
             if (prefs.getBoolean("fav_show_numbers", false)) {
-                adapter.notifyItemRangeChanged(0, displayList.size());
+                RecyclerView.Adapter<?> activeAdapter = getActiveChannelAdapter();
+                if (activeAdapter != null) {
+                    if (changedStart >= 0 && changedEnd >= changedStart && changedEnd < displayList.size()) {
+                        activeAdapter.notifyItemRangeChanged(changedStart, changedEnd - changedStart + 1);
+                    } else {
+                        activeAdapter.notifyItemRangeChanged(0, displayList.size());
+                    }
+                }
+            }
+
+            if (isTv(this)) {
+                final List<ChannelModel> snapshot = new ArrayList<>(currentPortChannels);
+                EXECUTOR.execute(() -> FavoriteChannelsManager.syncFavoritesToHome(this, snapshot));
             }
         }
     }
@@ -1169,7 +1613,11 @@ public class HanaPlayerActivity extends AppCompatActivity {
             int newColumns = (which == 0) ? 0 : (which + 1);
             prefs.edit().putInt("grid_columns", newColumns).apply();
 
-            if (recyclerView != null && recyclerView.getLayoutManager() instanceof GridLayoutManager) {
+            if (isEpgGuideMode) {
+                prefs.edit().putBoolean("epg_guide_layout", false).apply();
+                isEpgGuideMode = false;
+                applyLayoutMode();
+            } else if (recyclerView != null && recyclerView.getLayoutManager() instanceof GridLayoutManager) {
                 GridLayoutManager glm = (GridLayoutManager) recyclerView.getLayoutManager();
                 int spanCount = newColumns;
 
@@ -1180,7 +1628,9 @@ public class HanaPlayerActivity extends AppCompatActivity {
                 }
 
                 glm.setSpanCount(spanCount);
-                adapter.notifyItemRangeChanged(0, adapter.getItemCount());
+                if (adapter != null) adapter.notifyItemRangeChanged(0, adapter.getItemCount());
+            } else {
+                applyLayoutMode();
             }
 
             dialog.dismiss();
@@ -1237,14 +1687,32 @@ public class HanaPlayerActivity extends AppCompatActivity {
         builder.show();
     }
 
-    private void showEpgSettingsDialog() {
-        boolean isPremium = TxVerify.isPremium(this);
+    private Plugin getCurrentActivePlugin() {
+        List<Plugin> plugins = PluginStorage.load(this);
+        if (plugins == null || plugins.isEmpty()) return null;
 
+        if (selectedPorts != null && !selectedPorts.isEmpty()) {
+            for (Plugin p : plugins) {
+                if (p == null || (p.tool != null && p.tool)) continue;
+                if (selectedPorts.contains(String.valueOf(p.port))) {
+                    return p;
+                }
+            }
+        }
+
+        for (Plugin p : plugins) {
+            if (p != null && (p.tool == null || !p.tool)) {
+                return p;
+            }
+        }
+        return null;
+    }
+
+    private void showEpgSettingsDialog() {
         View dialogView = LayoutInflater.from(this).inflate(R.layout.dialog_hana_epg_settings, null);
 
-        View containerEpgGuideLayout = dialogView.findViewById(R.id.container_epg_guide_layout);
-        CheckBox chkEpgGuideLayout = dialogView.findViewById(R.id.chk_epg_guide_layout);
-
+        View btnCurrentPluginEpg = dialogView.findViewById(R.id.btn_current_plugin_epg);
+        TextView tvCurrentPluginTitle = dialogView.findViewById(R.id.tv_current_plugin_title);
         View btnManagePluginEpg = dialogView.findViewById(R.id.btn_manage_plugin_epg);
 
         View btnInterval = dialogView.findViewById(R.id.btn_hana_epg_interval);
@@ -1256,12 +1724,16 @@ public class HanaPlayerActivity extends AppCompatActivity {
         Button btnCancel = dialogView.findViewById(R.id.btn_cancel_hana_epg);
         Button btnSave = dialogView.findViewById(R.id.btn_save_hana_epg);
 
-        // 1. EPG Guide Layout CheckBox (Shown for Pro/Premium users only)
-        if (isPremium) {
-            if (containerEpgGuideLayout != null) containerEpgGuideLayout.setVisibility(View.VISIBLE);
-            if (chkEpgGuideLayout != null) chkEpgGuideLayout.setChecked(prefs.getBoolean("epg_guide_layout", false));
-        } else {
-            if (containerEpgGuideLayout != null) containerEpgGuideLayout.setVisibility(View.GONE);
+        // 1. Current Active Plugin EPG Setup
+        Plugin currentPlugin = getCurrentActivePlugin();
+        if (currentPlugin != null && btnCurrentPluginEpg != null) {
+            btnCurrentPluginEpg.setVisibility(View.VISIBLE);
+            String pluginName = (currentPlugin.title != null ? currentPlugin.title : "Plugin") + " (Port " + currentPlugin.port + ")";
+            if (tvCurrentPluginTitle != null) {
+                tvCurrentPluginTitle.setText("Current Plugin: " + pluginName);
+            }
+        } else if (btnCurrentPluginEpg != null) {
+            btnCurrentPluginEpg.setVisibility(View.GONE);
         }
 
         // 2. EPG Update Interval
@@ -1312,6 +1784,17 @@ public class HanaPlayerActivity extends AppCompatActivity {
                 .setView(dialogView)
                 .create();
 
+        if (btnCurrentPluginEpg != null && currentPlugin != null) {
+            btnCurrentPluginEpg.setOnClickListener(v -> {
+                mainDialog.dismiss();
+                com.termux.sky.plugins_utils.PluginEpgDialog.show(this, currentPlugin, () -> {
+                    if (isEpgGuideMode && epgAdapter != null) {
+                        epgAdapter.notifyDataSetChanged();
+                    }
+                });
+            });
+        }
+
         if (btnManagePluginEpg != null) {
             btnManagePluginEpg.setOnClickListener(v -> {
                 mainDialog.dismiss();
@@ -1348,20 +1831,6 @@ public class HanaPlayerActivity extends AppCompatActivity {
         if (btnSave != null) {
             btnSave.setOnClickListener(v -> {
                 EpgManager.setRefreshIntervalHours(this, selectedIntervalHours[0]);
-                if (isPremium && chkEpgGuideLayout != null) {
-                    boolean newMode = chkEpgGuideLayout.isChecked();
-                    prefs.edit().putBoolean("epg_guide_layout", newMode).apply();
-                    if (newMode != isEpgGuideMode) {
-                        isEpgGuideMode = newMode;
-                        applyLayoutMode();
-                        if (isEpgGuideMode) {
-                            EpgManager.syncEpgIfNeeded(this, false, () -> runOnUiThread(() -> {
-                                if (epgAdapter != null) epgAdapter.notifyDataSetChanged();
-                            }));
-                        }
-                        Toast.makeText(this, isEpgGuideMode ? "EPG Guide Layout ON" : "Grid Layout ON", Toast.LENGTH_SHORT).show();
-                    }
-                }
                 mainDialog.dismiss();
             });
         }
@@ -1369,8 +1838,8 @@ public class HanaPlayerActivity extends AppCompatActivity {
         mainDialog.show();
 
         // Initial Focus
-        if (isPremium && chkEpgGuideLayout != null && containerEpgGuideLayout != null && containerEpgGuideLayout.getVisibility() == View.VISIBLE) {
-            chkEpgGuideLayout.requestFocus();
+        if (btnCurrentPluginEpg != null && btnCurrentPluginEpg.getVisibility() == View.VISIBLE) {
+            btnCurrentPluginEpg.requestFocus();
         } else if (btnManagePluginEpg != null) {
             btnManagePluginEpg.requestFocus();
         }
@@ -1390,6 +1859,22 @@ public class HanaPlayerActivity extends AppCompatActivity {
         MenuItem autoPlayItem = popup.getMenu().findItem(R.id.menu_auto_play);
         if (autoPlayItem != null) {
             autoPlayItem.setChecked(prefs.getBoolean("auto_launch_channel", false));
+        }
+
+        MenuItem toggleLayoutItem = popup.getMenu().findItem(R.id.menu_toggle_layout);
+        if (toggleLayoutItem != null) {
+            if (isEpgGuideMode) {
+                toggleLayoutItem.setTitle("Switch to Grid Layout");
+                toggleLayoutItem.setIcon(R.drawable.tx_grid);
+            } else {
+                toggleLayoutItem.setTitle("Switch to EPG Layout");
+                toggleLayoutItem.setIcon(R.drawable.tx_epg);
+            }
+        }
+
+        MenuItem gridSettingsItem = popup.getMenu().findItem(R.id.menu_grid_settings);
+        if (gridSettingsItem != null) {
+            gridSettingsItem.setVisible(!isEpgGuideMode);
         }
 
         MenuItem pipItem = popup.getMenu().findItem(R.id.menu_pip_toggle);
@@ -1450,6 +1935,27 @@ public class HanaPlayerActivity extends AppCompatActivity {
                 Toast.makeText(this, "Auto-Play: " + (newState ? "ON" : "OFF"), Toast.LENGTH_SHORT).show();
                 return true;
 
+            } else if (id == R.id.menu_toggle_layout) {
+                if (isEpgGuideMode) {
+                    prefs.edit().putBoolean("epg_guide_layout", false).apply();
+                    isEpgGuideMode = false;
+                    applyLayoutMode();
+                    Toast.makeText(this, "Grid Layout ON", Toast.LENGTH_SHORT).show();
+                } else {
+                    if (TxVerify.isPremium(this)) {
+                        prefs.edit().putBoolean("epg_guide_layout", true).apply();
+                        isEpgGuideMode = true;
+                        applyLayoutMode();
+                        EpgManager.syncEpgIfNeeded(this, false, () -> runOnUiThread(() -> {
+                            if (epgAdapter != null) epgAdapter.notifyDataSetChanged();
+                        }));
+                        Toast.makeText(this, "EPG Guide Layout ON", Toast.LENGTH_SHORT).show();
+                    } else {
+                        TxUtils.showPremiumDialog(HanaPlayerActivity.this);
+                    }
+                }
+                return true;
+
             } else if (id == R.id.menu_pip_toggle) {
                 boolean newState = !item.isChecked();
                 item.setChecked(newState);
@@ -1482,16 +1988,7 @@ public class HanaPlayerActivity extends AppCompatActivity {
                 return true;
 
             } else if (id == R.id.menu_rearrange_fav) {
-                isRearrangeMode = !isRearrangeMode;
-                rearrangeBanner.setVisibility(isRearrangeMode ? View.VISIBLE : View.GONE);
-
-                if (!isRearrangeMode) {
-                    selectedMovePosition = -1;
-                    adapter.setMovingPosition(-1);
-                }
-
-                String msg = isRearrangeMode ? "Rearrange Mode ON" : "Rearrange Mode OFF";
-                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+                setRearrangeMode(!isRearrangeMode);
                 return true;
 
             } else if (id == R.id.menu_fav_numbers) {
@@ -1504,6 +2001,10 @@ public class HanaPlayerActivity extends AppCompatActivity {
 
             } else if (id == R.id.menu_clear_fav) {
                 clearAllFavorites();
+                return true;
+
+            } else if (id == R.id.menu_remote_remap) {
+                showButtonRemappingDialog();
                 return true;
 
             } else if (id == R.id.menu_settings) {
@@ -1548,6 +2049,7 @@ public class HanaPlayerActivity extends AppCompatActivity {
             });
             recyclerView.setAdapter(epgAdapter);
             if (epgHeaderBar != null) epgHeaderBar.setVisibility(View.VISIBLE);
+            updateEpgHeaderLoadingState(EpgManager.isSyncing());
             epgAdapter.refreshTimelineBounds();
             refreshEpgHeader(density);
             epgAdapter.updateList(displayList);
@@ -1555,8 +2057,44 @@ public class HanaPlayerActivity extends AppCompatActivity {
                 epgAdapter.resetToNow(density);
                 updateEpgNowBadge(density);
             });
-        }
+        } else {
+            if (epgHeaderBar != null) epgHeaderBar.setVisibility(View.GONE);
+            if (recyclerView != null) {
+                recyclerView.setItemViewCacheSize(30);
 
+                int savedColumns = prefs != null ? prefs.getInt("grid_columns", 0) : 0;
+                int spanCount;
+                if (savedColumns > 0) {
+                    spanCount = savedColumns;
+                } else {
+                    int screenWidthPx = getResources().getDisplayMetrics().widthPixels;
+                    int itemWidthPx = (int) (120 * density);
+                    spanCount = Math.max(2, screenWidthPx / itemWidthPx);
+                }
+
+                GridLayoutManager gridLayoutManager = new GridLayoutManager(this, spanCount);
+                recyclerView.setLayoutManager(gridLayoutManager);
+                if (adapter != null) {
+                    adapter.updateList(displayList);
+                    recyclerView.setAdapter(adapter);
+                    adapter.notifyDataSetChanged();
+                }
+            }
+        }
+    }
+
+    private void updateEpgHeaderLoadingState(boolean isSyncing) {
+        runOnUiThread(() -> {
+            if (epgHeaderLeftSpinner != null && epgHeaderLeftLabel != null) {
+                if (isSyncing) {
+                    epgHeaderLeftSpinner.setVisibility(View.VISIBLE);
+                    epgHeaderLeftLabel.setVisibility(View.GONE);
+                } else {
+                    epgHeaderLeftSpinner.setVisibility(View.GONE);
+                    epgHeaderLeftLabel.setVisibility(View.VISIBLE);
+                }
+            }
+        });
     }
 
     private LinearLayout createEpgTimeHeader(float density) {
@@ -1571,17 +2109,41 @@ public class HanaPlayerActivity extends AppCompatActivity {
             (int) (34 * density)
         ));
 
+        epgHeaderLeftContainer = new FrameLayout(this);
+        epgHeaderLeftContainer.setLayoutParams(new LinearLayout.LayoutParams(
+            (int) (epgAdapter.getActiveLeftColumnDp() * density),
+            ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+
         epgHeaderLeftLabel = new TextView(this);
         epgHeaderLeftLabel.setText("Guide");
         epgHeaderLeftLabel.setTextColor(Color.parseColor("#9BA6BC"));
         epgHeaderLeftLabel.setTextSize(13);
         epgHeaderLeftLabel.setTypeface(null, Typeface.BOLD);
         epgHeaderLeftLabel.setGravity(Gravity.CENTER);
-        epgHeaderLeftLabel.setLayoutParams(new LinearLayout.LayoutParams(
-            (int) (epgAdapter.getActiveLeftColumnDp() * density),
+        epgHeaderLeftLabel.setLayoutParams(new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
         ));
-        bar.addView(epgHeaderLeftLabel);
+        epgHeaderLeftContainer.addView(epgHeaderLeftLabel);
+
+        epgHeaderLeftSpinner = new ProgressBar(this);
+        epgHeaderLeftSpinner.setIndeterminate(true);
+        if (epgHeaderLeftSpinner.getIndeterminateDrawable() != null) {
+            epgHeaderLeftSpinner.getIndeterminateDrawable().setTint(Color.parseColor("#FFD700"));
+        }
+        int spinnerSize = (int) (18 * density);
+        FrameLayout.LayoutParams spinnerLp = new FrameLayout.LayoutParams(spinnerSize, spinnerSize);
+        spinnerLp.gravity = Gravity.CENTER;
+        epgHeaderLeftSpinner.setLayoutParams(spinnerLp);
+
+        boolean syncing = EpgManager.isSyncing();
+        epgHeaderLeftSpinner.setVisibility(syncing ? View.VISIBLE : View.GONE);
+        epgHeaderLeftLabel.setVisibility(syncing ? View.GONE : View.VISIBLE);
+
+        epgHeaderLeftContainer.addView(epgHeaderLeftSpinner);
+
+        bar.addView(epgHeaderLeftContainer);
 
         epgHeaderScroll = new EpgGuideAdapter.SyncedHorizontalScrollView(this);
         epgHeaderScroll.setFocusable(false);
@@ -1602,12 +2164,13 @@ public class HanaPlayerActivity extends AppCompatActivity {
     }
 
     private void syncEpgHeaderLeftColumnWidth(float density) {
-        if (epgHeaderLeftLabel == null || epgAdapter == null) return;
-        ViewGroup.LayoutParams glp = epgHeaderLeftLabel.getLayoutParams();
+        if ((epgHeaderLeftContainer == null && epgHeaderLeftLabel == null) || epgAdapter == null) return;
+        View target = epgHeaderLeftContainer != null ? epgHeaderLeftContainer : epgHeaderLeftLabel;
+        ViewGroup.LayoutParams glp = target.getLayoutParams();
         int newWidth = (int) (epgAdapter.getActiveLeftColumnDp() * density);
         if (glp.width != newWidth) {
             glp.width = newWidth;
-            epgHeaderLeftLabel.setLayoutParams(glp);
+            target.setLayoutParams(glp);
         }
     }
 
@@ -2033,6 +2596,9 @@ public class HanaPlayerActivity extends AppCompatActivity {
     }
 
     private void setSortMode(int mode) {
+        if (mode != 0 && isRearrangeMode) {
+            setRearrangeMode(false);
+        }
         currentSortMode = mode;
         prefs.edit().putInt("sort_mode", mode).apply();
 
@@ -2219,10 +2785,7 @@ public class HanaPlayerActivity extends AppCompatActivity {
             isUpdatingChips = true;
 
             if (!portValue.equals("Favorites") && isRearrangeMode) {
-                isRearrangeMode = false;
-                if (rearrangeBanner != null) rearrangeBanner.setVisibility(View.GONE);
-                selectedMovePosition = -1;
-                if (adapter != null) adapter.setMovingPosition(-1);
+                setRearrangeMode(false);
             }
 
             for (int i = 0; i < chipGroup.getChildCount(); i++) {
@@ -2819,92 +3382,460 @@ public class HanaPlayerActivity extends AppCompatActivity {
         }
     }
 
-    private void applyGroupFilter() {
-        List<ChannelModel> filteredList = new ArrayList<>();
-        String query = currentSearchQuery.toLowerCase().trim();
+    private View createSearchSection(float density) {
+        searchWrapper = new LinearLayout(this);
+        searchWrapper.setOrientation(LinearLayout.VERTICAL);
+        searchWrapper.setVisibility(View.GONE);
+        LinearLayout.LayoutParams wrapperLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        wrapperLp.setMargins((int) (14 * density), (int) (6 * density), (int) (14 * density), (int) (8 * density));
+        searchWrapper.setLayoutParams(wrapperLp);
 
-        Set<String> selectedLangs = prefs.getStringSet("5006_langs", Collections.emptySet());
+        // 1. Pill container (holds icon, input, count badge, scope pill, clear, voice)
+        searchInputPill = new LinearLayout(this);
+        searchInputPill.setOrientation(LinearLayout.HORIZONTAL);
+        searchInputPill.setGravity(Gravity.CENTER_VERTICAL);
+        searchInputPill.setPadding((int) (12 * density), (int) (4 * density), (int) (8 * density), (int) (4 * density));
+        updateSearchPillBorder(false, density);
 
-        for (ChannelModel cm : currentPortChannels) {
-            boolean matchesGroup = selectedGroups.contains("All") ||
-                (cm.group != null && selectedGroups.contains(cm.group.trim()));
+        ImageView leadingIcon = new ImageView(this);
+        leadingIcon.setImageResource(R.drawable.tx_search);
+        leadingIcon.setColorFilter(Color.parseColor("#9BA6BC"));
+        int iconPx = (int) (20 * density);
+        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(iconPx, iconPx);
+        iconLp.rightMargin = (int) (8 * density);
+        searchInputPill.addView(leadingIcon, iconLp);
 
-            boolean matchesSearch = query.isEmpty() ||
-                (cm.name != null && cm.name.toLowerCase().contains(query));
+        searchBox = new EditText(this);
+        searchBox.setId(View.generateViewId());
+        searchBox.setHint("Search channels, groups, or #...");
+        searchBox.setHintTextColor(Color.parseColor("#8B96AC"));
+        searchBox.setTextColor(Color.WHITE);
+        searchBox.setSingleLine(true);
+        searchBox.setBackground(null);
+        searchBox.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        searchBox.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        searchBox.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        searchBox.setPadding((int) (4 * density), (int) (10 * density), (int) (6 * density), (int) (10 * density));
+        LinearLayout.LayoutParams editLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        searchInputPill.addView(searchBox, editLp);
 
-            boolean matchesLang = true;
-            if ("5006".equals(cm.originPort) && selectedLangs != null && !selectedLangs.isEmpty()) {
-                if (cm.language != null && !cm.language.trim().isEmpty()) {
-                    matchesLang = selectedLangs.contains(cm.language.trim());
-                } else {
-                    matchesLang = false;
+        // Live result counter
+        searchCountBadge = new TextView(this);
+        searchCountBadge.setTextColor(Color.parseColor("#FFD700"));
+        searchCountBadge.setTextSize(12f);
+        searchCountBadge.setTypeface(null, Typeface.BOLD);
+        searchCountBadge.setPadding((int) (6 * density), 0, (int) (6 * density), 0);
+        searchCountBadge.setVisibility(View.GONE);
+        searchInputPill.addView(searchCountBadge);
+
+        // Scope toggle pill (Current Tab vs All Channels)
+        btnSearchScope = createRearrangePillButton("Tab", "#26324A", Color.WHITE, density);
+        btnSearchScope.setOnClickListener(v -> {
+            searchAllScope = !searchAllScope;
+            updateSearchScopeUi();
+            triggerFilter(false);
+        });
+        searchInputPill.addView(btnSearchScope);
+
+        // Clear button
+        btnSearchClear = new ImageButton(this);
+        btnSearchClear.setImageResource(R.drawable.tx_cancel_r);
+        btnSearchClear.setColorFilter(Color.parseColor("#CCCCCC"));
+        btnSearchClear.setBackgroundResource(R.drawable.img_btn_selector);
+        btnSearchClear.setVisibility(View.GONE);
+        int btnPx = (int) (38 * density);
+        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(btnPx, btnPx);
+        btnLp.leftMargin = (int) (4 * density);
+        btnSearchClear.setLayoutParams(btnLp);
+        btnSearchClear.setOnClickListener(v -> {
+            searchBox.setText("");
+            searchBox.requestFocus();
+        });
+        searchInputPill.addView(btnSearchClear);
+
+        // Voice search button (only visible if speech recognizer exists on device)
+        btnVoiceSearch = new ImageButton(this);
+        btnVoiceSearch.setImageResource(R.drawable.tx_mic);
+        btnVoiceSearch.setColorFilter(Color.WHITE);
+        btnVoiceSearch.setBackgroundResource(R.drawable.img_btn_selector);
+        btnVoiceSearch.setLayoutParams(btnLp);
+        btnVoiceSearch.setVisibility(isVoiceSearchAvailable() ? View.VISIBLE : View.GONE);
+        btnVoiceSearch.setOnClickListener(v -> launchVoiceSearch());
+        searchInputPill.addView(btnVoiceSearch);
+
+        searchWrapper.addView(searchInputPill);
+
+        // 2. Recent search chips row (shown when query is empty)
+        recentSearchScroll = new HorizontalScrollView(this);
+        recentSearchScroll.setHorizontalScrollBarEnabled(false);
+        recentSearchScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        recentSearchScroll.setPadding(0, (int) (6 * density), 0, 0);
+        recentSearchScroll.setVisibility(View.GONE);
+
+        recentSearchChipGroup = new ChipGroup(this);
+        recentSearchChipGroup.setSingleLine(true);
+        recentSearchChipGroup.setChipSpacingHorizontal((int) (8 * density));
+        recentSearchScroll.addView(recentSearchChipGroup);
+        searchWrapper.addView(recentSearchScroll);
+
+        // Listeners for dual-device behavior
+        searchBox.setOnFocusChangeListener((v, hasFocus) -> {
+            updateSearchPillBorder(hasFocus, density);
+            if (!hasFocus) {
+                hideKeyboard(searchBox);
+            }
+        });
+
+        searchBox.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                currentSearchQuery = s.toString();
+                boolean hasText = !currentSearchQuery.trim().isEmpty();
+                btnSearchClear.setVisibility(hasText ? View.VISIBLE : View.GONE);
+                updateRecentSearchRowVisibility();
+                triggerFilter(hasText); // instant on clear, debounced while typing
+            }
+            @Override public void afterTextChanged(Editable s) {}
+        });
+
+        searchBox.setOnEditorActionListener((v, actionId, event) -> {
+            boolean isSearchAction = actionId == EditorInfo.IME_ACTION_SEARCH
+                || actionId == EditorInfo.IME_ACTION_DONE
+                || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_DOWN);
+            if (isSearchAction) {
+                saveRecentSearch(currentSearchQuery);
+                hideKeyboard(searchBox);
+                focusFirstSearchResult();
+                return true;
+            }
+            return false;
+        });
+
+        searchBox.setOnKeyListener((v, keyCode, event) -> {
+            if (event.getAction() == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                hideKeyboard(searchBox);
+                if (recentSearchScroll.getVisibility() == View.VISIBLE && recentSearchChipGroup.getChildCount() > 0) {
+                    recentSearchChipGroup.getChildAt(0).requestFocus();
+                    return true;
                 }
+                return focusFirstSearchResult();
+            }
+            return false;
+        });
+
+        return searchWrapper;
+    }
+
+    private void updateSearchPillBorder(boolean focused, float density) {
+        if (searchInputPill == null) return;
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.parseColor("#1E2738"));
+        bg.setCornerRadius(24f * density);
+        bg.setStroke(
+            (int) ((focused ? 2f : 1f) * density),
+            Color.parseColor(focused ? "#FFD700" : "#2D3A54")
+        );
+        searchInputPill.setBackground(bg);
+    }
+
+    private void updateSearchScopeUi() {
+        if (btnSearchScope == null) return;
+        btnSearchScope.setText(searchAllScope ? "All" : "Tab");
+        btnSearchScope.setTextColor(searchAllScope ? Color.BLACK : Color.WHITE);
+        float density = getResources().getDisplayMetrics().density;
+        GradientDrawable normal = new GradientDrawable();
+        normal.setColor(Color.parseColor(searchAllScope ? "#FFD700" : "#26324A"));
+        normal.setCornerRadius(16f * density);
+        GradientDrawable focused = new GradientDrawable();
+        focused.setColor(Color.parseColor(searchAllScope ? "#FFD700" : "#26324A"));
+        focused.setCornerRadius(16f * density);
+        focused.setStroke((int) (2 * density), Color.WHITE);
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[]{android.R.attr.state_focused}, focused);
+        states.addState(new int[]{}, normal);
+        btnSearchScope.setBackground(states);
+    }
+
+    private void applyGroupFilter() {
+        triggerFilter(false);
+    }
+
+    private void triggerFilter(boolean debounce) {
+        if (searchDebounceRunnable != null) {
+            searchDebounceHandler.removeCallbacks(searchDebounceRunnable);
+        }
+        searchDebounceRunnable = this::runFilterAsync;
+        if (debounce) {
+            searchDebounceHandler.postDelayed(searchDebounceRunnable, SEARCH_DEBOUNCE_MS);
+        } else {
+            searchDebounceRunnable.run();
+        }
+    }
+
+    private void runFilterAsync() {
+        final int gen = filterGeneration.incrementAndGet();
+        final String rawQuery = currentSearchQuery != null ? currentSearchQuery.trim().toLowerCase(Locale.ROOT) : "";
+        final String[] tokens = rawQuery.isEmpty() ? new String[0] : rawQuery.split("\\s+");
+
+        final boolean useGlobalScope = searchAllScope && !rawQuery.isEmpty() && allChannelsCache != null;
+        final List<ChannelModel> sourceSnapshot;
+        synchronized (cacheLock) {
+            List<ChannelModel> src = useGlobalScope ? allChannelsCache : currentPortChannels;
+            sourceSnapshot = (src != null) ? new ArrayList<>(src) : Collections.emptyList();
+        }
+        final Set<String> groupsSnapshot = new HashSet<>(selectedGroups);
+        final Set<String> langsSnapshot = new HashSet<>(prefs.getStringSet("5006_langs", Collections.emptySet()));
+        final boolean isFavTab = selectedPorts.contains("Favorites") && !useGlobalScope;
+
+        EXECUTOR.execute(() -> {
+            List<ChannelModel> filtered = new ArrayList<>();
+            Map<ChannelModel, Integer> scores = (tokens.length > 0) ? new HashMap<>() : null;
+
+            for (ChannelModel cm : sourceSnapshot) {
+                if (filterGeneration.get() != gen) return; // Stale query, abort immediately
+
+                if (!useGlobalScope) {
+                    boolean matchesGroup = groupsSnapshot.contains("All")
+                        || (cm.group != null && groupsSnapshot.contains(cm.group.trim()));
+                    if (!matchesGroup) continue;
+
+                    if ("5006".equals(cm.originPort) && !langsSnapshot.isEmpty()) {
+                        if (cm.language == null || !langsSnapshot.contains(cm.language.trim())) continue;
+                    }
+                }
+
+                if (tokens.length > 0) {
+                    int score = computeSearchScore(cm, rawQuery, tokens);
+                    if (score <= 0) continue;
+                    scores.put(cm, score);
+                }
+                filtered.add(cm);
             }
 
-            if (matchesGroup && matchesSearch && matchesLang) {
-                filteredList.add(cm);
+            if (filterGeneration.get() != gen) return;
+
+            // Sort by relevance when searching; otherwise use user's selected sort mode
+            if (tokens.length > 0) {
+                final Map<ChannelModel, Integer> scoreMap = scores;
+                Collections.sort(filtered, (a, b) -> {
+                    Integer saObj = scoreMap.get(a);
+                    Integer sbObj = scoreMap.get(b);
+                    int sa = saObj != null ? saObj : 0;
+                    int sb = sbObj != null ? sbObj : 0;
+                    if (sa != sb) return Integer.compare(sb, sa);
+                    String na = a.name != null ? a.name : "";
+                    String nb = b.name != null ? b.name : "";
+                    return na.compareToIgnoreCase(nb);
+                });
+            } else {
+                applySort(filtered);
+            }
+
+            runOnUiThread(() -> {
+                if (filterGeneration.get() != gen || isFinishing() || isDestroyed()) return;
+
+                displayList.clear();
+                displayList.addAll(filtered);
+
+                boolean showFavNums = prefs.getBoolean("fav_show_numbers", false);
+                String favStart = prefs.getString("fav_start_number", "001");
+
+                adapter.setFavNumberConfig(isFavTab, showFavNums, favStart, false);
+                adapter.updateList(displayList);
+
+                if (epgAdapter != null) {
+                    epgAdapter.setFavNumberConfig(isFavTab, showFavNums, favStart, false);
+                    syncEpgHeaderLeftColumnWidth(getResources().getDisplayMetrics().density);
+                    epgAdapter.updateList(displayList);
+                    if (isEpgGuideMode && recyclerView != null && rawQuery.isEmpty()) {
+                        epgAdapter.resetToNow(getResources().getDisplayMetrics().density);
+                    }
+                }
+
+                if (recyclerView != null && !displayList.isEmpty() && !rawQuery.isEmpty()) {
+                    recyclerView.scrollToPosition(0);
+                }
+
+                updateSearchFeedbackUi(rawQuery, displayList.size(), useGlobalScope);
+            });
+        });
+    }
+
+    private int computeSearchScore(ChannelModel cm, String fullQuery, String[] tokens) {
+        String name = cm.name != null ? cm.name.toLowerCase(Locale.ROOT) : "";
+        String group = cm.group != null ? cm.group.toLowerCase(Locale.ROOT) : "";
+        String id = cm.id != null ? cm.id.toLowerCase(Locale.ROOT) : "";
+
+        int score = 0;
+        if (name.equals(fullQuery)) score += 100;
+        else if (name.startsWith(fullQuery)) score += 60;
+
+        for (String token : tokens) {
+            int idx = name.indexOf(token);
+            if (idx == 0) {
+                score += 35;
+            } else if (idx > 0) {
+                char prev = name.charAt(idx - 1);
+                score += (prev == ' ' || prev == '-' || prev == '_' || prev == '|') ? 30 : 15;
+            } else if (group.contains(token) || id.contains(token)) {
+                score += 5;
+            } else {
+                return 0; // All tokens must match somewhere
             }
         }
+        return score;
+    }
 
-        applySort(filteredList);
+    private boolean isSearchOpen() {
+        return searchWrapper != null && searchWrapper.getVisibility() == View.VISIBLE;
+    }
 
-        displayList.clear();
-        displayList.addAll(filteredList);
-        adapter.setFavNumberConfig(
-            selectedPorts.contains("Favorites"),
-            prefs.getBoolean("fav_show_numbers", false),
-            prefs.getString("fav_start_number", "001"),
-            false
-        );
-        adapter.updateList(displayList);
-
-        if (epgAdapter != null) {
-            epgAdapter.setFavNumberConfig(
-                selectedPorts.contains("Favorites"),
-                prefs.getBoolean("fav_show_numbers", false),
-                prefs.getString("fav_start_number", "001"),
-                false
-            );
-
-
-            if (epgHeaderBar != null && epgHeaderBar.getChildCount() > 0) {
-                float density = getResources().getDisplayMetrics().density;
-                View guideLabel = epgHeaderBar.getChildAt(0);
-                ViewGroup.LayoutParams glp = guideLabel.getLayoutParams();
-                int newWidth = (int) (epgAdapter.getActiveLeftColumnDp() * density);
-                if (glp.width != newWidth) {
-                    glp.width = newWidth;
-                    guideLabel.setLayoutParams(glp);
+    private void toggleSearch() {
+        if (isRearrangeMode) setRearrangeMode(false);
+        if (isSearchOpen()) {
+            closeSearch(true);
+        } else {
+            if (searchWrapper != null) {
+                searchWrapper.setVisibility(View.VISIBLE);
+                refreshRecentSearchChips();
+                updateRecentSearchRowVisibility();
+                searchBox.requestFocus();
+                InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (imm != null) {
+                    imm.showSoftInput(searchBox, InputMethodManager.SHOW_IMPLICIT);
                 }
-            }
-
-            epgAdapter.updateList(displayList);
-
-            if (isEpgGuideMode && recyclerView != null) {
-                float density = getResources().getDisplayMetrics().density;
-                epgAdapter.resetToNow(density);
-                recyclerView.post(() -> epgAdapter.resetToNow(density));
             }
         }
     }
 
-    private void toggleSearch() {
-        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-        View container = (View) searchBox.getParent();
-
-        if (container.getVisibility() == View.VISIBLE) {
-            container.setVisibility(View.GONE);
+    private void closeSearch(boolean returnFocusToButton) {
+        if (!isSearchOpen()) return;
+        hideKeyboard(searchBox);
+        searchAllScope = false;
+        updateSearchScopeUi();
+        if (searchBox != null && searchBox.length() > 0) {
             searchBox.setText("");
-            if (imm != null) {
-                imm.hideSoftInputFromWindow(searchBox.getWindowToken(), 0);
-            }
         } else {
-            container.setVisibility(View.VISIBLE);
-            searchBox.requestFocus();
-            if (imm != null) {
-                imm.showSoftInput(searchBox, InputMethodManager.SHOW_IMPLICIT);
+            triggerFilter(false);
+        }
+        if (searchWrapper != null) searchWrapper.setVisibility(View.GONE);
+        if (emptySearchStateView != null) emptySearchStateView.setVisibility(View.GONE);
+        if (returnFocusToButton && btnSearch != null) {
+            btnSearch.requestFocus();
+        }
+    }
+
+    private void hideKeyboard(View view) {
+        if (view == null) return;
+        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) imm.hideSoftInputFromWindow(view.getWindowToken(), 0);
+    }
+
+    private boolean focusFirstSearchResult() {
+        if (recyclerView == null || displayList.isEmpty()) return false;
+        recyclerView.scrollToPosition(0);
+        recyclerView.post(() -> {
+            RecyclerView.ViewHolder vh = recyclerView.findViewHolderForAdapterPosition(0);
+            if (vh != null) vh.itemView.requestFocus();
+        });
+        return true;
+    }
+
+    private void updateSearchFeedbackUi(String query, int resultCount, boolean isGlobal) {
+        boolean searching = !query.isEmpty();
+        if (searchCountBadge != null) {
+            searchCountBadge.setVisibility(searching ? View.VISIBLE : View.GONE);
+            if (searching) searchCountBadge.setText(String.valueOf(resultCount));
+        }
+        if (emptySearchStateView != null) {
+            if (searching && resultCount == 0) {
+                emptySearchStateView.setVisibility(View.VISIBLE);
+                emptySearchStateView.setText(isGlobal
+                    ? "No channels match \"" + query + "\"  •  Tap/OK to clear"
+                    : "No match in current tab  •  Tap/OK to search ALL channels");
+            } else {
+                emptySearchStateView.setVisibility(View.GONE);
             }
         }
+    }
+
+    private boolean isVoiceSearchAvailable() {
+        Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        return intent.resolveActivity(getPackageManager()) != null;
+    }
+
+    private void launchVoiceSearch() {
+        try {
+            Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak channel name...");
+            voiceSearchLauncher.launch(intent);
+        } catch (Exception e) {
+            Toast.makeText(this, "Voice search unavailable on this device", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void saveRecentSearch(String raw) {
+        if (raw == null) return;
+        String q = raw.trim();
+        if (q.length() < 2) return;
+
+        List<String> recents = loadRecentSearches();
+        recents.removeIf(item -> item.equalsIgnoreCase(q));
+        recents.add(0, q);
+        if (recents.size() > MAX_RECENT_SEARCHES) {
+            recents = new ArrayList<>(recents.subList(0, MAX_RECENT_SEARCHES));
+        }
+        prefs.edit().putString(RECENT_SEARCHES_KEY, TextUtils.join("\u001F", recents)).apply();
+        refreshRecentSearchChips();
+    }
+
+    private List<String> loadRecentSearches() {
+        String saved = prefs.getString(RECENT_SEARCHES_KEY, "");
+        List<String> list = new ArrayList<>();
+        if (!saved.isEmpty()) {
+            for (String s : saved.split("\u001F")) {
+                if (!s.trim().isEmpty()) list.add(s.trim());
+            }
+        }
+        return list;
+    }
+
+    private void refreshRecentSearchChips() {
+        if (recentSearchChipGroup == null) return;
+        recentSearchChipGroup.removeAllViews();
+        float density = getResources().getDisplayMetrics().density;
+
+        for (String term : loadRecentSearches()) {
+            Chip chip = new Chip(this);
+            chip.setText("↺ " + term);
+            chip.setTextColor(Color.WHITE);
+            chip.setTextSize(12f);
+            chip.setChipMinHeight(28f * density);
+            chip.setEnsureMinTouchTargetSize(false);
+            chip.setChipBackgroundColor(ColorStateList.valueOf(Color.parseColor("#1A2336")));
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                chip.setForeground(getTvFocusBorder(this));
+            }
+            chip.setOnClickListener(v -> {
+                searchBox.setText(term);
+                searchBox.setSelection(term.length());
+                hideKeyboard(searchBox);
+                triggerFilter(false);
+                focusFirstSearchResult();
+            });
+            recentSearchChipGroup.addView(chip);
+        }
+    }
+
+    private void updateRecentSearchRowVisibility() {
+        if (recentSearchScroll == null || recentSearchChipGroup == null) return;
+        boolean show = currentSearchQuery.trim().isEmpty() && recentSearchChipGroup.getChildCount() > 0;
+        recentSearchScroll.setVisibility(show ? View.VISIBLE : View.GONE);
     }
 
     private void updateGroupChipsUI(List<String> groups) {
@@ -3193,21 +4124,24 @@ public class HanaPlayerActivity extends AppCompatActivity {
             if (clickedPos == -1) return;
 
             if (selectedMovePosition == -1) {
+                pushUndoSnapshot();
                 selectedMovePosition = clickedPos;
-                adapter.setMovingPosition(selectedMovePosition);
-                Toast.makeText(this, "Moving " + channel.name + "... Use D-pad to move, press OK to drop.", Toast.LENGTH_SHORT).show();
-            } else {
-                int droppedPos = selectedMovePosition;
-                selectedMovePosition = -1;
-                adapter.setMovingPosition(-1);
-                saveCustomFavoritesOrder();
-                Toast.makeText(this, "Position saved", Toast.LENGTH_SHORT).show();
-                if (recyclerView != null) {
-                    recyclerView.post(() -> {
-                        RecyclerView.ViewHolder vh = recyclerView.findViewHolderForAdapterPosition(droppedPos);
-                        if (vh != null) vh.itemView.requestFocus();
-                    });
+                originalMovePosition = clickedPos;
+                if (!isEpgGuideMode && adapter != null) {
+                    adapter.setMovingPosition(selectedMovePosition);
                 }
+                updateRearrangeBanner();
+            } else if (clickedPos == selectedMovePosition) {
+                commitSelectedMove(true);
+            } else {
+                // Tap-to-move: jump the selected channel directly to the tapped slot
+                int from = selectedMovePosition;
+                moveChannelInList(from, clickedPos);
+                selectedMovePosition = clickedPos;
+                if (!isEpgGuideMode && adapter != null) {
+                    adapter.updateMovingPositionOnly(clickedPos);
+                }
+                commitSelectedMove(true);
             }
             return;
         }
@@ -3223,6 +4157,10 @@ public class HanaPlayerActivity extends AppCompatActivity {
                     Thread.sleep(100);
                 } catch (InterruptedException ignored) {}
             }
+        }
+
+        if (currentSearchQuery != null && !currentSearchQuery.trim().isEmpty()) {
+            saveRecentSearch(currentSearchQuery);
         }
 
         PlaylistManager.currentList = displayList;
@@ -3262,12 +4200,19 @@ public class HanaPlayerActivity extends AppCompatActivity {
     }
 
     private void onChannelLongClick(ChannelModel channel) {
-        if (!isEpgGuideMode && isRearrangeMode && selectedPorts.contains("Favorites") && currentSortMode == 0) {
-            int clickedPos = displayList.indexOf(channel);
-            if (clickedPos != -1 && selectedMovePosition == -1) {
-                selectedMovePosition = clickedPos;
-                adapter.setMovingPosition(selectedMovePosition);
-                Toast.makeText(this, "Use D-pad to move " + channel.name + ". Press OK to drop.", Toast.LENGTH_SHORT).show();
+        if (isRearrangeMode && selectedPorts.contains("Favorites") && currentSortMode == 0) {
+            // On touch devices, ItemTouchHelper owns long-press drag; only handle D-pad long-press here
+            if (!isTouchDragging && isTvOrRemoteMode()) {
+                int clickedPos = displayList.indexOf(channel);
+                if (clickedPos != -1 && selectedMovePosition == -1) {
+                    pushUndoSnapshot();
+                    selectedMovePosition = clickedPos;
+                    originalMovePosition = clickedPos;
+                    if (!isEpgGuideMode && adapter != null) {
+                        adapter.setMovingPosition(selectedMovePosition);
+                    }
+                    updateRearrangeBanner();
+                }
             }
             return;
         }
@@ -3551,13 +4496,29 @@ public class HanaPlayerActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        searchDebounceHandler.removeCallbacksAndMessages(null);
         dismissServerStartingDialog();
         epgClockHandler.removeCallbacks(epgClockRunnable);
+        if (epgStateListener != null) {
+            EpgManager.removeStateListener(epgStateListener);
+        }
         super.onDestroy();
     }
 
     @Override
     public void onBackPressed() {
+        if (isRearrangeMode) {
+            if (selectedMovePosition != -1) {
+                cancelSelectedMove();
+            } else {
+                setRearrangeMode(false);
+            }
+            return;
+        }
+        if (isSearchOpen()) {
+            closeSearch(true);
+            return;
+        }
         long now = System.currentTimeMillis();
         if (now - lastBackPressTime < 2000) {
             super.onBackPressed();
@@ -3591,7 +4552,11 @@ public class HanaPlayerActivity extends AppCompatActivity {
             return false;
         }
         android.app.UiModeManager uiModeManager = (android.app.UiModeManager) getSystemService(Context.UI_MODE_SERVICE);
-        boolean isTv = uiModeManager != null && uiModeManager.getCurrentModeType() == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION;
-        return !isTv && getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE);
+        boolean isTv = (uiModeManager != null && uiModeManager.getCurrentModeType() == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION)
+                || getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK);
+        if (isTv) {
+            return false;
+        }
+        return getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE);
     }
 }

@@ -39,54 +39,7 @@
             android:background="#2D303E"
             android:layout_marginBottom="16dp" />
 
-        <!-- 1. DISPLAY LAYOUT SECTION (Premium users) -->
-        <LinearLayout
-            android:id="@+id/container_epg_guide_layout"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:layout_marginBottom="18dp">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="DISPLAY LAYOUT"
-                android:textColor="#9CA3AF"
-                android:textSize="11sp"
-                android:textStyle="bold"
-                android:letterSpacing="0.05"
-                android:layout_marginBottom="8dp" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:background="@drawable/bg_premium_card"
-                android:padding="12dp">
-
-                <CheckBox
-                    android:id="@+id/chk_epg_guide_layout"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Enable EPG Guide Layout"
-                    android:textColor="#FFFFFF"
-                    android:textSize="14sp"
-                    android:textStyle="bold"
-                    android:focusable="true" />
-
-                <TextView
-                    android:id="@+id/tv_epg_guide_desc"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="Show full timeline TV program guide when viewing channel lists."
-                    android:textColor="#9CA3AF"
-                    android:textSize="12sp"
-                    android:layout_marginStart="32dp"
-                    android:layout_marginTop="2dp" />
-            </LinearLayout>
-        </LinearLayout>
-
-        <!-- 2. EPG SOURCES SECTION -->
+        <!-- EPG SOURCES SECTION -->
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
@@ -97,6 +50,37 @@
             android:letterSpacing="0.05"
             android:layout_marginBottom="8dp" />
 
+        <!-- 1. Current Active Plugin EPG -->
+        <LinearLayout
+            android:id="@+id/btn_current_plugin_epg"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:background="@drawable/bg_card_action_selector"
+            android:padding="14dp"
+            android:layout_marginBottom="10dp"
+            android:focusable="true"
+            android:clickable="true">
+
+            <TextView
+                android:id="@+id/tv_current_plugin_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Current Plugin: EPG Setup"
+                android:textColor="#FFFFFF"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Configure EPG sources for the active plugin"
+                android:textColor="#9CA3AF"
+                android:textSize="12sp"
+                android:layout_marginTop="2dp" />
+        </LinearLayout>
+
+        <!-- 2. Select from All Plugins -->
         <LinearLayout
             android:id="@+id/btn_manage_plugin_epg"
             android:layout_width="match_parent"
@@ -114,7 +98,7 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="Manage Plugin EPG URLs"
+                android:text="Select from All Plugins..."
                 android:textColor="#FFFFFF"
                 android:textSize="14sp"
                 android:textStyle="bold" />

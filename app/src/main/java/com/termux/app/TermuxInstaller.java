@@ -54,22 +54,22 @@ final class TermuxInstaller
         String abi = android.os.Build.SUPPORTED_ABIS[0];
         if (abi.startsWith("arm64")) {
             return new BootstrapAsset(
-                "https://gitlab.com/api/v4/projects/87554177/packages/generic/release-assets/release-20261013-9a7eb4b4/bootstrap-aarch64.7z",
+                "https://gitlab.com/droidesks-group/ctx-assets/-/raw/main/assets/bootstrap-aarch64.7z",
                 "EXPECTED_SHA256_FOR_AARCH64"
             );
         } else if (abi.startsWith("arm")) {
             return new BootstrapAsset(
-                "https://gitlab.com/api/v4/projects/87554177/packages/generic/release-assets/release-20261013-9a7eb4b4/bootstrap-arm.7z",
+                "https://gitlab.com/droidesks-group/ctx-assets/-/raw/main/assets/bootstrap-arm.7z",
                 "EXPECTED_SHA256_FOR_ARM"
             );
         } else if (abi.startsWith("x86_64")) {
             return new BootstrapAsset(
-                "https://gitlab.com/api/v4/projects/87554177/packages/generic/release-assets/release-20261013-9a7eb4b4/bootstrap-x86_64.7z",
+                "https://gitlab.com/droidesks-group/ctx-assets/-/raw/main/assets/bootstrap-x86_64.7z",
                 "EXPECTED_SHA256_FOR_X86_64"
             );
         } else if (abi.startsWith("x86")) {
             return new BootstrapAsset(
-                "https://gitlab.com/api/v4/projects/87554177/packages/generic/release-assets/release-20261013-9a7eb4b4/bootstrap-i686.7z",
+                "https://gitlab.com/droidesks-group/ctx-assets/-/raw/main/assets/bootstrap-i686.7z",
                 "EXPECTED_SHA256_FOR_I686"
             );
         } else {

@@ -20,6 +20,12 @@
             app:showAsAction="never" />
 
         <item
+            android:id="@+id/menu_toggle_layout"
+            android:title="Switch to EPG Layout"
+            android:icon="@drawable/tx_epg"
+            app:showAsAction="never" />
+
+        <item
             android:id="@+id/menu_pip_toggle"
             android:title="Picture-in-Picture"
             android:icon="@drawable/tx_pip"
@@ -32,7 +38,7 @@
         <item
             android:id="@+id/menu_grid_settings"
             android:title="Grid Layout Columns"
-            android:icon="@drawable/tx_multiview"
+            android:icon="@drawable/tx_grid_edit"
             app:showAsAction="never" />
 
         <item
@@ -101,6 +107,12 @@
 
     <!-- 6. SYSTEM SETTINGS -->
     <group android:id="@+id/group_system" android:orderInCategory="60">
+        <item
+            android:id="@+id/menu_remote_remap"
+            android:title="Remote Key Remap"
+            android:icon="@drawable/tx_remote"
+            app:showAsAction="never" />
+
         <item
             android:id="@+id/menu_settings"
             android:title="App Settings"

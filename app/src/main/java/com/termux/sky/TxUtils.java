@@ -106,6 +106,21 @@ import android.database.Cursor;
 
 import com.termux.sky.plugins_utils.PluginUtils;
 
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.FileNotFoundException;
+import java.lang.ref.WeakReference;
+import java.util.Enumeration;
+import java.util.Iterator;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.zip.ZipFile;
+
 public class TxUtils {
 
 
@@ -120,6 +135,50 @@ public class TxUtils {
     public static final int REQUEST_CODE_BACKUP = 8009;
     private static final int XOR_KEY = 42;
     private static final byte[] MAGIC_HEADER = "CTXBAK1\n".getBytes(StandardCharsets.UTF_8);
+
+    private static final String TAG_BACKUP = "TxUtils";
+    private static final String BACKUP_META_ENTRY = "__ctx_backup_meta.json";
+    private static final int IO_BUFFER_SIZE = 32768;
+    private static final int MAX_META_BYTES = 5 * 1024 * 1024; // 5 MB safety cap
+    private static final long STAGING_SAFETY_MARGIN = 16L * 1024L * 1024L; // 16 MB
+    private static final long MIN_DIRECT_FREE_BYTES = 4L * 1024L * 1024L; // 4 MB
+
+    private static final AtomicBoolean BACKUP_OR_RESTORE_RUNNING = new AtomicBoolean(false);
+    private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
+
+    private static class BackupStats {
+        int filesAdded;
+        int dirsAdded;
+        int symlinksSaved;
+        int skippedMissing;
+        int skippedSpecial;
+        int skippedUnreadable;
+
+        int totalSkipped() {
+            return skippedMissing + skippedSpecial + skippedUnreadable;
+        }
+    }
+
+    private static class BackupInspection {
+        boolean hasHome;
+        boolean hasPrefs;
+        boolean hasMetadata;
+        boolean hasModeMetadata;
+        int fileCount;
+        long totalBytes;
+        JSONObject symlinks = new JSONObject();
+        JSONObject modes = new JSONObject();
+    }
+
+    private static class SwapRecord {
+        final File liveTarget;
+        final File backupLocation;
+
+        SwapRecord(File liveTarget, File backupLocation) {
+            this.liveTarget = liveTarget;
+            this.backupLocation = backupLocation;
+        }
+    }
 
     public static boolean isTVDevice(Context context) {
         if (context == null) return false;
@@ -507,98 +566,436 @@ public class TxUtils {
         return builder.create();
     }
 
+    private static void safeDismissDialog(WeakReference<Activity> activityRef, AlertDialog dialog) {
+        if (dialog == null) return;
+        try {
+            Activity activity = activityRef != null ? activityRef.get() : null;
+            if (activity != null && !activity.isFinishing() && !activity.isDestroyed() && dialog.isShowing()) {
+                dialog.dismiss();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static File getAppDataDir(Context context) {
+        File filesDir = context.getFilesDir();
+        if (filesDir != null && filesDir.getParentFile() != null) {
+            return filesDir.getParentFile();
+        }
+        if (context.getApplicationInfo() != null && context.getApplicationInfo().dataDir != null) {
+            return new File(context.getApplicationInfo().dataDir);
+        }
+        return null;
+    }
+
+    private static boolean isSymlink(File file) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            try {
+                StructStat stat = Os.lstat(file.getAbsolutePath());
+                return OsConstants.S_ISLNK(stat.st_mode);
+            } catch (ErrnoException e) {
+                return false;
+            }
+        }
+        try {
+            if (file.getParent() == null) return false;
+            File canonicalParent = file.getParentFile().getCanonicalFile();
+            File fileInCanonicalParent = new File(canonicalParent, file.getName());
+            return !fileInCanonicalParent.getCanonicalFile().equals(fileInCanonicalParent.getAbsoluteFile());
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private static int readFully(InputStream in, byte[] buf, int offset, int len) throws IOException {
+        int total = 0;
+        while (total < len) {
+            int n = in.read(buf, offset + total, len - total);
+            if (n == -1) break;
+            total += n;
+        }
+        return total;
+    }
+
+    private static boolean isAllowedRestorePath(String rawName, boolean isDirectory) {
+        if (rawName == null || rawName.isEmpty() || rawName.indexOf('\0') >= 0) {
+            return false;
+        }
+        String name = rawName.replace('\\', '/');
+        if (name.startsWith("/")) return false;
+        for (String segment : name.split("/")) {
+            if ("..".equals(segment)) return false;
+        }
+        if (isDirectory && ("files".equals(name) || "files/".equals(name))) {
+            return true;
+        }
+        return name.equals("files/home")
+                || name.startsWith("files/home/")
+                || name.equals("shared_prefs")
+                || name.startsWith("shared_prefs/");
+    }
+
     private static void doBackup(Context context) {
         if (!(context instanceof Activity)) {
             Toast.makeText(context, "Error: Context is not an activity.", Toast.LENGTH_SHORT).show();
             return;
         }
+        if (!BACKUP_OR_RESTORE_RUNNING.compareAndSet(false, true)) {
+            Toast.makeText(context, "A backup or restore is already in progress.", Toast.LENGTH_SHORT).show();
+            return;
+        }
 
-        String timeStamp = new SimpleDateFormat("yyyy_MM_dd_HH_mm_ss", Locale.getDefault()).format(new Date());
+        String timeStamp = new SimpleDateFormat("yyyy_MM_dd_HH_mm_ss", Locale.US).format(new Date());
         String fileName = "CTxEngine-backup-" + timeStamp + ".bak";
-
-        Uri targetUri = null;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            try {
-                ContentValues values = new ContentValues();
-                values.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
-                values.put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream");
-                values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
-                targetUri = context.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-            } catch (Exception e) {
-                Log.w("TxUtils", "MediaStore insert failed, falling back to direct Downloads file", e);
-            }
-        }
-
-        if (targetUri == null) {
-            File downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-            if (!downloadsDir.exists()) downloadsDir.mkdirs();
-            File finalBackupFile = new File(downloadsDir, fileName);
-            targetUri = Uri.fromFile(finalBackupFile);
-        }
-
-        performBackupToUri(context, targetUri);
+        startBackupAsync((Activity) context, null, fileName);
     }
 
     public static void performBackupToUri(Context context, Uri targetUri) {
-        if (!(context instanceof Activity)) return;
+        if (!(context instanceof Activity) || targetUri == null) return;
+        if (!BACKUP_OR_RESTORE_RUNNING.compareAndSet(false, true)) {
+            Toast.makeText(context, "A backup or restore is already in progress.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String displayName = getFileNameFromUri(context, targetUri);
+        startBackupAsync((Activity) context, targetUri, displayName);
+    }
 
-        AlertDialog progressDialog = createProgressDialog(context, "Backing up data...\nThis may take a moment.");
+    private static void startBackupAsync(Activity activity, @Nullable Uri preselectedUri, @Nullable String fileName) {
+        final Context appContext = activity.getApplicationContext();
+        final WeakReference<Activity> activityRef = new WeakReference<>(activity);
+        final AlertDialog progressDialog = createProgressDialog(activity, "Backing up data...\nThis may take a moment.");
         progressDialog.show();
 
-        new Handler(Looper.getMainLooper()).postDelayed(() -> {
-            new Thread(() -> {
-                File tempZip = new File(context.getCacheDir(), "temp_backup.zip");
-                try {
-                    File dataDir = context.getFilesDir().getParentFile();
-                    File homeDir = new File(dataDir, "files/home");
-                    File prefsDir = new File(dataDir, "shared_prefs");
+        new Thread(() -> {
+            File tempZip = null;
+            Uri createdMediaStoreUri = null;
+            File createdLegacyFile = null;
+            try {
+                File dataDir = getAppDataDir(appContext);
+                if (dataDir == null) {
+                    throw new IOException("Cannot determine app data directory.");
+                }
 
-                    List<File> dirsToZip = new ArrayList<>();
-                    if (homeDir.exists()) dirsToZip.add(homeDir);
-                    if (prefsDir.exists()) dirsToZip.add(prefsDir);
+                tempZip = File.createTempFile("ctx_backup_", ".zip", appContext.getCacheDir());
+                BackupStats stats = buildBackupTempZip(dataDir, tempZip);
 
-                    zipDirectories(dataDir, dirsToZip.toArray(new File[0]), tempZip);
+                if (stats.filesAdded == 0 && stats.symlinksSaved == 0) {
+                    throw new IOException("No app files found to back up.");
+                }
 
-                    try (InputStream fis = new FileInputStream(tempZip);
-                         OutputStream os = context.getContentResolver().openOutputStream(targetUri)) {
+                Uri destUri = preselectedUri;
+                boolean usedMediaStore = false;
 
-                        if (os == null) {
-                            throw new IOException("Failed to open output stream for target file.");
+                // Create the destination file ONLY after zipping succeeds so failures leave no 0-byte .bak files.
+                if (destUri == null) {
+                    String outName = (fileName != null && !fileName.isEmpty())
+                            ? fileName
+                            : "CTxEngine-backup-" + new SimpleDateFormat("yyyy_MM_dd_HH_mm_ss", Locale.US).format(new Date()) + ".bak";
+
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        ContentValues values = new ContentValues();
+                        values.put(MediaStore.MediaColumns.DISPLAY_NAME, outName);
+                        values.put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream");
+                        values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                        values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+
+                        createdMediaStoreUri = appContext.getContentResolver()
+                                .insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                        if (createdMediaStoreUri == null) {
+                            throw new IOException("Failed to create backup entry in Downloads.");
                         }
-
-                        // Write Magic Header (1.C)
-                        os.write(MAGIC_HEADER);
-
-                        // Write XOR-encoded Payload
-                        byte[] buffer = new byte[8192];
-                        int bytesRead;
-                        while ((bytesRead = fis.read(buffer)) != -1) {
-                            for (int i = 0; i < bytesRead; i++) {
-                                buffer[i] = (byte) (buffer[i] ^ XOR_KEY);
-                            }
-                            os.write(buffer, 0, bytesRead);
+                        destUri = createdMediaStoreUri;
+                        usedMediaStore = true;
+                    } else {
+                        File downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                        if (downloadsDir == null || (!downloadsDir.exists() && !downloadsDir.mkdirs())) {
+                            throw new IOException("Cannot access Downloads directory.");
                         }
-                        os.flush();
-                    }
-
-                    ((Activity) context).runOnUiThread(() -> {
-                        progressDialog.dismiss();
-                        Toast.makeText(context, "Backup saved to Downloads folder!", Toast.LENGTH_LONG).show();
-                    });
-
-                } catch (Exception e) {
-                    Log.e("TxUtils", "Backup failed", e);
-                    ((Activity) context).runOnUiThread(() -> {
-                        progressDialog.dismiss();
-                        Toast.makeText(context, "Backup Failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
-                    });
-                } finally {
-                    if (tempZip.exists()) {
-                        tempZip.delete();
+                        createdLegacyFile = new File(downloadsDir, outName);
+                        destUri = Uri.fromFile(createdLegacyFile);
                     }
                 }
-            }).start();
-        }, 100);
+
+                writeEncodedBackupToUri(appContext, tempZip, destUri);
+
+                if (usedMediaStore && createdMediaStoreUri != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentValues done = new ContentValues();
+                    done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                    appContext.getContentResolver().update(createdMediaStoreUri, done, null, null);
+                    createdMediaStoreUri = null; // Mark committed; do not delete in catch
+                }
+                createdLegacyFile = null;
+
+                StringBuilder msg = new StringBuilder("Backup saved");
+                if (preselectedUri == null && fileName != null && !fileName.isEmpty()) {
+                    msg.append(" to Downloads: ").append(fileName);
+                } else if (preselectedUri == null) {
+                    msg.append(" to Downloads folder!");
+                } else {
+                    msg.append(" successfully!");
+                }
+                if (stats.totalSkipped() > 0) {
+                    msg.append(" (").append(stats.totalSkipped()).append(" missing/special items skipped)");
+                }
+                final String finalMsg = msg.toString();
+
+                Log.i(TAG_BACKUP, "Backup finished: files=" + stats.filesAdded
+                        + ", symlinks=" + stats.symlinksSaved
+                        + ", skippedMissing=" + stats.skippedMissing
+                        + ", skippedSpecial=" + stats.skippedSpecial
+                        + ", skippedUnreadable=" + stats.skippedUnreadable);
+
+                MAIN_HANDLER.post(() -> {
+                    safeDismissDialog(activityRef, progressDialog);
+                    Toast.makeText(appContext, finalMsg, Toast.LENGTH_LONG).show();
+                });
+
+            } catch (Exception e) {
+                // Clean up any partial output file
+                if (createdMediaStoreUri != null) {
+                    try {
+                        appContext.getContentResolver().delete(createdMediaStoreUri, null, null);
+                    } catch (Exception ignored) {}
+                }
+                if (createdLegacyFile != null && createdLegacyFile.exists()) {
+                    createdLegacyFile.delete();
+                }
+
+                Log.e(TAG_BACKUP, "Backup failed", e);
+                final String errMsg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                MAIN_HANDLER.post(() -> {
+                    safeDismissDialog(activityRef, progressDialog);
+                    Toast.makeText(appContext, "Backup Failed: " + errMsg, Toast.LENGTH_LONG).show();
+                });
+            } finally {
+                if (tempZip != null && tempZip.exists()) {
+                    tempZip.delete();
+                }
+                BACKUP_OR_RESTORE_RUNNING.set(false);
+            }
+        }, "ctx-backup").start();
+    }
+
+    private static BackupStats buildBackupTempZip(File dataDir, File tempZip) throws IOException {
+        BackupStats stats = new BackupStats();
+        JSONObject symlinksMeta = new JSONObject();
+        JSONObject modesMeta = new JSONObject();
+        byte[] buffer = new byte[IO_BUFFER_SIZE];
+
+        File homeDir = new File(dataDir, "files/home");
+        File prefsDir = new File(dataDir, "shared_prefs");
+
+        try (FileOutputStream fos = new FileOutputStream(tempZip);
+             BufferedOutputStream bos = new BufferedOutputStream(fos, IO_BUFFER_SIZE);
+             ZipOutputStream zos = new ZipOutputStream(bos)) {
+
+            // Pass explicit relative paths to avoid /data/user/0 vs /data/data prefix mismatches
+            if (homeDir.exists()) {
+                zipDirRecursive(homeDir, "files/home", zos, symlinksMeta, modesMeta, stats, buffer);
+            }
+            if (prefsDir.exists()) {
+                zipDirRecursive(prefsDir, "shared_prefs", zos, symlinksMeta, modesMeta, stats, buffer);
+            }
+
+            // Store symlink & permission metadata for faithful restore
+            try {
+                JSONObject meta = new JSONObject();
+                meta.put("version", 1);
+                meta.put("createdAt", System.currentTimeMillis());
+                meta.put("symlinks", symlinksMeta);
+                meta.put("modes", modesMeta);
+
+                byte[] metaBytes = meta.toString().getBytes(StandardCharsets.UTF_8);
+                zos.putNextEntry(new ZipEntry(BACKUP_META_ENTRY));
+                zos.write(metaBytes);
+                zos.closeEntry();
+            } catch (JSONException e) {
+                Log.w(TAG_BACKUP, "Could not serialize backup metadata", e);
+            }
+        }
+
+        if (tempZip.length() < 22) {
+            throw new IOException("Generated backup archive is empty or invalid.");
+        }
+        return stats;
+    }
+
+    private static void zipDirRecursive(
+            File file,
+            String relativePath,
+            ZipOutputStream zos,
+            JSONObject symlinksMeta,
+            JSONObject modesMeta,
+            BackupStats stats,
+            byte[] buffer
+    ) throws IOException {
+        // Skip Android's transient atomic-write SharedPreferences backup files
+        if (relativePath.startsWith("shared_prefs/") && file.getName().endsWith(".xml.bak")) {
+            return;
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            StructStat stat;
+            try {
+                stat = Os.lstat(file.getAbsolutePath());
+            } catch (ErrnoException e) {
+                if (e.errno == OsConstants.ENOENT) {
+                    Log.w(TAG_BACKUP, "Skipping missing file: " + file.getAbsolutePath());
+                    stats.skippedMissing++;
+                } else {
+                    Log.w(TAG_BACKUP, "Skipping inaccessible file (" + e.errno + "): " + file.getAbsolutePath());
+                    stats.skippedUnreadable++;
+                }
+                return;
+            }
+
+            int mode = stat.st_mode;
+
+            if (OsConstants.S_ISLNK(mode)) {
+                if (!file.exists()) {
+                    Log.w(TAG_BACKUP, "Skipping broken symlink: " + file.getAbsolutePath());
+                    stats.skippedMissing++;
+                    return;
+                }
+                try {
+                    String linkTarget = Os.readlink(file.getAbsolutePath());
+                    symlinksMeta.put(relativePath, linkTarget);
+                    stats.symlinksSaved++;
+                } catch (ErrnoException | JSONException e) {
+                    Log.w(TAG_BACKUP, "Skipping unreadable symlink: " + file.getAbsolutePath(), e);
+                    stats.skippedUnreadable++;
+                }
+                return;
+            }
+
+            if (OsConstants.S_ISFIFO(mode) || OsConstants.S_ISSOCK(mode)
+                    || OsConstants.S_ISCHR(mode) || OsConstants.S_ISBLK(mode)) {
+                Log.w(TAG_BACKUP, "Skipping special file: " + file.getAbsolutePath());
+                stats.skippedSpecial++;
+                return;
+            }
+
+            if (OsConstants.S_ISDIR(mode)) {
+                String dirEntry = relativePath.endsWith("/") ? relativePath : relativePath + "/";
+                zos.putNextEntry(new ZipEntry(dirEntry));
+                zos.closeEntry();
+                stats.dirsAdded++;
+
+                File[] children = file.listFiles();
+                if (children != null) {
+                    for (File child : children) {
+                        zipDirRecursive(child, dirEntry + child.getName(), zos, symlinksMeta, modesMeta, stats, buffer);
+                    }
+                }
+                return;
+            }
+
+            if (!OsConstants.S_ISREG(mode)) {
+                stats.skippedSpecial++;
+                return;
+            }
+
+            writeRegularFileEntry(file, relativePath, mode, zos, modesMeta, stats, buffer);
+        } else {
+            if (isSymlink(file)) {
+                Log.w(TAG_BACKUP, "Skipping symlink on pre-Lollipop: " + file.getAbsolutePath());
+                stats.skippedSpecial++;
+                return;
+            }
+            if (!file.exists()) {
+                stats.skippedMissing++;
+                return;
+            }
+            if (file.isDirectory()) {
+                String dirEntry = relativePath.endsWith("/") ? relativePath : relativePath + "/";
+                zos.putNextEntry(new ZipEntry(dirEntry));
+                zos.closeEntry();
+                stats.dirsAdded++;
+
+                File[] children = file.listFiles();
+                if (children != null) {
+                    for (File child : children) {
+                        zipDirRecursive(child, dirEntry + child.getName(), zos, symlinksMeta, modesMeta, stats, buffer);
+                    }
+                }
+            } else {
+                int fallbackMode = file.canExecute() ? 0755 : 0644;
+                writeRegularFileEntry(file, relativePath, fallbackMode, zos, modesMeta, stats, buffer);
+            }
+        }
+    }
+
+    private static void writeRegularFileEntry(
+            File file,
+            String relativePath,
+            int mode,
+            ZipOutputStream zos,
+            JSONObject modesMeta,
+            BackupStats stats,
+            byte[] buffer
+    ) throws IOException {
+        if (!file.canRead()) {
+            Log.w(TAG_BACKUP, "Skipping unreadable file: " + file.getAbsolutePath());
+            stats.skippedUnreadable++;
+            return;
+        }
+
+        // Open BEFORE calling putNextEntry() so a vanished file never leaves a corrupt entry
+        FileInputStream fis;
+        try {
+            fis = new FileInputStream(file);
+        } catch (FileNotFoundException e) {
+            Log.w(TAG_BACKUP, "File vanished before reading: " + file.getAbsolutePath());
+            stats.skippedMissing++;
+            return;
+        } catch (SecurityException e) {
+            Log.w(TAG_BACKUP, "Permission denied reading: " + file.getAbsolutePath());
+            stats.skippedUnreadable++;
+            return;
+        }
+
+        try (BufferedInputStream bis = new BufferedInputStream(fis, buffer.length)) {
+            zos.putNextEntry(new ZipEntry(relativePath));
+            int len;
+            while ((len = bis.read(buffer)) != -1) {
+                zos.write(buffer, 0, len);
+            }
+            zos.closeEntry();
+            stats.filesAdded++;
+
+            int permBits = mode & 0777;
+            if ((permBits & 0111) != 0) {
+                try {
+                    modesMeta.put(relativePath, permBits);
+                } catch (JSONException ignored) {}
+            }
+        }
+    }
+
+    private static void writeEncodedBackupToUri(Context context, File tempZip, Uri targetUri) throws IOException {
+        OutputStream rawOut = context.getContentResolver().openOutputStream(targetUri, "w");
+        if (rawOut == null) {
+            rawOut = context.getContentResolver().openOutputStream(targetUri);
+        }
+        if (rawOut == null) {
+            throw new IOException("Failed to open output stream for target file.");
+        }
+
+        try (InputStream fis = new BufferedInputStream(new FileInputStream(tempZip), IO_BUFFER_SIZE);
+             OutputStream os = new BufferedOutputStream(rawOut, IO_BUFFER_SIZE)) {
+
+            os.write(MAGIC_HEADER);
+
+            byte[] buffer = new byte[IO_BUFFER_SIZE];
+            int bytesRead;
+            while ((bytesRead = fis.read(buffer)) != -1) {
+                for (int i = 0; i < bytesRead; i++) {
+                    buffer[i] = (byte) (buffer[i] ^ XOR_KEY);
+                }
+                os.write(buffer, 0, bytesRead);
+            }
+            os.flush();
+        }
     }
 
     private static void doRestore(Context context) {
@@ -620,6 +1017,423 @@ public class TxUtils {
         }
 
         ((Activity) context).startActivityForResult(intent, REQUEST_CODE_RESTORE);
+    }
+
+    public static void handleRestoreResult(Context context, int requestCode, int resultCode, Intent data) {
+        if (resultCode != Activity.RESULT_OK || data == null) {
+            return;
+        }
+
+        if (requestCode == REQUEST_CODE_BACKUP) {
+            Uri fileUri = data.getData();
+            if (fileUri != null) {
+                performBackupToUri(context, fileUri);
+            }
+            return;
+        }
+
+        if (requestCode == REQUEST_CODE_RESTORE) {
+            Uri fileUri = data.getData();
+            if (fileUri == null || !(context instanceof Activity)) return;
+
+            // Only reject clearly wrong extensions when the provider supplies a name
+            String fileName = getFileNameFromUri(context, fileUri);
+            if (fileName != null && !fileName.trim().isEmpty()
+                    && !fileName.toLowerCase(Locale.ROOT).endsWith(".bak")) {
+                Toast.makeText(context, "Invalid backup file. Only .bak files are supported.", Toast.LENGTH_LONG).show();
+                return;
+            }
+
+            if (!BACKUP_OR_RESTORE_RUNNING.compareAndSet(false, true)) {
+                Toast.makeText(context, "A backup or restore is already in progress.", Toast.LENGTH_SHORT).show();
+                return;
+            }
+
+            final Activity activity = (Activity) context;
+            final Context appContext = activity.getApplicationContext();
+            final WeakReference<Activity> activityRef = new WeakReference<>(activity);
+            final AlertDialog progressDialog = createProgressDialog(activity, "Restoring data...\nPlease do not close the app.");
+            progressDialog.show();
+
+            new Thread(() -> {
+                File tempZip = null;
+                File stageDir = null;
+                File rollbackDir = null;
+                try {
+                    File targetDir = getAppDataDir(appContext);
+                    if (targetDir == null) {
+                        throw new IOException("Cannot determine app target directory.");
+                    }
+                    String targetCanonical = targetDir.getCanonicalPath();
+                    File cacheDir = appContext.getCacheDir();
+
+                    tempZip = File.createTempFile("ctx_restore_", ".zip", cacheDir);
+                    decodeBackupUriToTempZip(appContext, fileUri, tempZip);
+
+                    // Full CRC + Zip-Slip + structure validation BEFORE touching live files
+                    BackupInspection info = validateBackupZip(tempZip, targetCanonical);
+                    if (info.fileCount == 0 && info.symlinks.length() == 0) {
+                        throw new IOException("Backup file contains no restorable app data.");
+                    }
+
+                    long usable = targetDir.getUsableSpace();
+                    boolean useStaging = usable > info.totalBytes + STAGING_SAFETY_MARGIN;
+
+                    if (useStaging) {
+                        stageDir = new File(cacheDir, "ctx_stage_" + System.currentTimeMillis());
+                        rollbackDir = new File(cacheDir, "ctx_rollback_" + System.currentTimeMillis());
+                        if (!stageDir.mkdirs() || !rollbackDir.mkdirs()) {
+                            throw new IOException("Failed to create restore staging directory.");
+                        }
+
+                        extractBackupToDir(tempZip, stageDir, info);
+                        swapStagedDirectories(stageDir, rollbackDir, targetDir, info);
+                    } else {
+                        if (usable < MIN_DIRECT_FREE_BYTES) {
+                            throw new IOException("Insufficient storage space to restore backup.");
+                        }
+                        extractBackupToDir(tempZip, targetDir, info);
+                    }
+
+                    applyBackupMetadata(targetDir, targetCanonical, info);
+
+                    MAIN_HANDLER.post(() -> {
+                        safeDismissDialog(activityRef, progressDialog);
+                        Toast.makeText(appContext, "Restore complete! Restarting app...", Toast.LENGTH_LONG).show();
+                    });
+
+                    // Restart on the main thread so Activity lifecycle & SharedPreferences stay clean
+                    MAIN_HANDLER.postDelayed(() -> {
+                        Activity alive = activityRef.get();
+                        restartApp(alive != null && !alive.isFinishing() ? alive : appContext);
+                    }, 1200);
+
+                } catch (Exception e) {
+                    Log.e(TAG_BACKUP, "Restore failed", e);
+                    final String errMsg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                    MAIN_HANDLER.post(() -> {
+                        safeDismissDialog(activityRef, progressDialog);
+                        Toast.makeText(appContext, "Restore failed: " + errMsg, Toast.LENGTH_LONG).show();
+                    });
+                } finally {
+                    if (tempZip != null && tempZip.exists()) tempZip.delete();
+                    if (stageDir != null && stageDir.exists()) deleteRecursiveSafe(stageDir);
+                    if (rollbackDir != null && rollbackDir.exists()) deleteRecursiveSafe(rollbackDir);
+                    BACKUP_OR_RESTORE_RUNNING.set(false);
+                }
+            }, "ctx-restore").start();
+        }
+    }
+
+    private static void decodeBackupUriToTempZip(Context context, Uri fileUri, File tempZip) throws IOException {
+        InputStream rawIn = context.getContentResolver().openInputStream(fileUri);
+        if (rawIn == null) {
+            throw new IOException("Cannot open backup file.");
+        }
+
+        // Single-pass stream decode (works with ephemeral SAF/content URIs and partial reads)
+        try (BufferedInputStream bis = new BufferedInputStream(rawIn, IO_BUFFER_SIZE);
+             OutputStream fos = new BufferedOutputStream(new FileOutputStream(tempZip), IO_BUFFER_SIZE)) {
+
+            byte[] header = new byte[MAGIC_HEADER.length];
+            int headerRead = readFully(bis, header, 0, header.length);
+            if (headerRead <= 0) {
+                throw new IOException("Backup file is empty.");
+            }
+
+            boolean hasHeader = headerRead == MAGIC_HEADER.length && Arrays.equals(header, MAGIC_HEADER);
+            if (!hasHeader) {
+                // Legacy headerless XOR backup: decode and write the already-read bytes first
+                for (int i = 0; i < headerRead; i++) {
+                    header[i] = (byte) (header[i] ^ XOR_KEY);
+                }
+                fos.write(header, 0, headerRead);
+            }
+
+            byte[] buffer = new byte[IO_BUFFER_SIZE];
+            int bytesRead;
+            while ((bytesRead = bis.read(buffer)) != -1) {
+                for (int i = 0; i < bytesRead; i++) {
+                    buffer[i] = (byte) (buffer[i] ^ XOR_KEY);
+                }
+                fos.write(buffer, 0, bytesRead);
+            }
+            fos.flush();
+        }
+
+        try (FileInputStream fis = new FileInputStream(tempZip)) {
+            byte[] zipMagic = new byte[4];
+            int read = readFully(fis, zipMagic, 0, 4);
+            if (read < 4 || zipMagic[0] != 0x50 || zipMagic[1] != 0x4B || zipMagic[2] != 0x03 || zipMagic[3] != 0x04) {
+                throw new IOException("Invalid or corrupted backup file.");
+            }
+        }
+    }
+
+    private static BackupInspection validateBackupZip(File tempZip, String targetCanonical) throws IOException {
+        BackupInspection info = new BackupInspection();
+        byte[] sink = new byte[IO_BUFFER_SIZE];
+
+        try (ZipFile zipFile = new ZipFile(tempZip)) {
+            Enumeration<? extends ZipEntry> entries = zipFile.entries();
+            while (entries.hasMoreElements()) {
+                ZipEntry entry = entries.nextElement();
+                String name = entry.getName().replace('\\', '/');
+
+                if (BACKUP_META_ENTRY.equals(name)) {
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    try (InputStream is = new BufferedInputStream(zipFile.getInputStream(entry), IO_BUFFER_SIZE)) {
+                        int n;
+                        int total = 0;
+                        while ((n = is.read(sink)) != -1) {
+                            total += n;
+                            if (total > MAX_META_BYTES) {
+                                throw new IOException("Backup metadata exceeds size limit.");
+                            }
+                            baos.write(sink, 0, n);
+                        }
+                    }
+                    try {
+                        JSONObject meta = new JSONObject(baos.toString(StandardCharsets.UTF_8.name()));
+                        info.hasMetadata = true;
+                        if (meta.has("symlinks")) {
+                            info.symlinks = meta.getJSONObject("symlinks");
+                        }
+                        if (meta.has("modes")) {
+                            info.modes = meta.getJSONObject("modes");
+                            info.hasModeMetadata = true;
+                        }
+                    } catch (JSONException e) {
+                        Log.w(TAG_BACKUP, "Ignoring malformed backup metadata", e);
+                    }
+                    continue;
+                }
+
+                if (!isAllowedRestorePath(name, entry.isDirectory())) {
+                    Log.w(TAG_BACKUP, "Skipping unexpected zip entry: " + name);
+                    continue;
+                }
+
+                // Canonical check blocks Zip-Slip traversal
+                File checkFile = new File(targetCanonical, name);
+                String checkCanonical = checkFile.getCanonicalPath();
+                if (!checkCanonical.startsWith(targetCanonical + File.separator) && !checkCanonical.equals(targetCanonical)) {
+                    throw new SecurityException("Zip entry escapes app directory: " + name);
+                }
+
+                if (name.equals("files/home") || name.startsWith("files/home/")) {
+                    info.hasHome = true;
+                } else if (name.equals("shared_prefs") || name.startsWith("shared_prefs/")) {
+                    info.hasPrefs = true;
+                }
+
+                if (!entry.isDirectory()) {
+                    info.fileCount++;
+                    // Stream-read every entry to catch truncated archives / CRC errors before overwriting live data
+                    try (InputStream is = new BufferedInputStream(zipFile.getInputStream(entry), IO_BUFFER_SIZE)) {
+                        int n;
+                        while ((n = is.read(sink)) != -1) {
+                            info.totalBytes += n;
+                        }
+                    }
+                }
+            }
+        }
+        return info;
+    }
+
+    private static void extractBackupToDir(File tempZip, File destRoot, BackupInspection info) throws IOException {
+        String destRootCanonical = destRoot.getCanonicalPath();
+        byte[] buffer = new byte[IO_BUFFER_SIZE];
+
+        try (ZipFile zipFile = new ZipFile(tempZip)) {
+            Enumeration<? extends ZipEntry> entries = zipFile.entries();
+            while (entries.hasMoreElements()) {
+                ZipEntry entry = entries.nextElement();
+                String name = entry.getName().replace('\\', '/');
+
+                if (BACKUP_META_ENTRY.equals(name) || !isAllowedRestorePath(name, entry.isDirectory())) {
+                    continue;
+                }
+
+                File outFile = new File(destRoot, name);
+                String outCanonical = outFile.getCanonicalPath();
+                if (!outCanonical.startsWith(destRootCanonical + File.separator) && !outCanonical.equals(destRootCanonical)) {
+                    throw new SecurityException("Zip entry escapes destination directory: " + name);
+                }
+
+                if (entry.isDirectory()) {
+                    if (isSymlink(outFile)) outFile.delete();
+                    if (!outFile.exists() && !outFile.mkdirs()) {
+                        throw new IOException("Failed to create directory: " + name);
+                    }
+                } else {
+                    File parent = outFile.getParentFile();
+                    if (parent != null && !parent.exists() && !parent.mkdirs()) {
+                        throw new IOException("Failed to create parent directory for: " + name);
+                    }
+                    // Remove existing symlink so we never write through a stale/broken link
+                    if (isSymlink(outFile)) {
+                        outFile.delete();
+                    }
+
+                    try (InputStream is = new BufferedInputStream(zipFile.getInputStream(entry), IO_BUFFER_SIZE);
+                         OutputStream fos = new BufferedOutputStream(new FileOutputStream(outFile), IO_BUFFER_SIZE)) {
+                        int n;
+                        while ((n = is.read(buffer)) != -1) {
+                            fos.write(buffer, 0, n);
+                        }
+                    }
+
+                    // Legacy backups (no metadata): preserve original run.bin / .sh execute bit behavior
+                    if (!info.hasModeMetadata && ("run.bin".equals(outFile.getName()) || name.endsWith(".sh"))) {
+                        outFile.setExecutable(true, false);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void swapStagedDirectories(File stageDir, File rollbackDir, File targetDir, BackupInspection info) throws IOException {
+        List<SwapRecord> swapped = new ArrayList<>();
+        List<File> dirsToSwap = new ArrayList<>();
+        if (info.hasHome) dirsToSwap.add(new File("files/home"));
+        if (info.hasPrefs) dirsToSwap.add(new File("shared_prefs"));
+
+        try {
+            for (int i = 0; i < dirsToSwap.size(); i++) {
+                String rel = dirsToSwap.get(i).getPath();
+                File staged = new File(stageDir, rel);
+                File live = new File(targetDir, rel);
+                File backupSlot = new File(rollbackDir, "slot_" + i);
+
+                if (!staged.exists()) {
+                    staged.mkdirs();
+                }
+                File liveParent = live.getParentFile();
+                if (liveParent != null && !liveParent.exists() && !liveParent.mkdirs()) {
+                    throw new IOException("Failed to create directory: " + liveParent.getAbsolutePath());
+                }
+
+                if (live.exists()) {
+                    if (!live.renameTo(backupSlot)) {
+                        throw new IOException("Failed to stage existing directory: " + rel);
+                    }
+                }
+                if (!staged.renameTo(live)) {
+                    if (backupSlot.exists()) {
+                        backupSlot.renameTo(live);
+                    }
+                    throw new IOException("Failed to activate restored directory: " + rel);
+                }
+                swapped.add(new SwapRecord(live, backupSlot));
+            }
+        } catch (Exception e) {
+            // Roll back swapped directories in reverse order
+            for (int i = swapped.size() - 1; i >= 0; i--) {
+                SwapRecord rec = swapped.get(i);
+                if (rec.liveTarget.exists()) {
+                    deleteRecursiveSafe(rec.liveTarget);
+                }
+                if (rec.backupLocation.exists()) {
+                    rec.backupLocation.renameTo(rec.liveTarget);
+                }
+            }
+            throw e;
+        }
+    }
+
+    private static void applyBackupMetadata(File targetDir, String targetCanonical, BackupInspection info) {
+        // 1. Restore POSIX execute/permission bits on regular files (always keeping owner rw)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && info.hasModeMetadata) {
+            Iterator<String> keys = info.modes.keys();
+            while (keys.hasNext()) {
+                String rel = keys.next();
+                if (!isAllowedRestorePath(rel, false)) continue;
+                File f = new File(targetDir, rel);
+                try {
+                    if (!f.exists() || isSymlink(f)) continue;
+                    String canonical = f.getCanonicalPath();
+                    if (!canonical.startsWith(targetCanonical + File.separator)) continue;
+                    int mode = (info.modes.optInt(rel, 0644) & 0777) | 0600;
+                    Os.chmod(f.getAbsolutePath(), mode);
+                } catch (Exception e) {
+                    Log.w(TAG_BACKUP, "Could not restore permissions for " + rel, e);
+                }
+            }
+        }
+
+        // 2. Recreate symlinks AFTER all regular files have been extracted (prevents symlink Zip-Slip)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && info.symlinks.length() > 0) {
+            Iterator<String> keys = info.symlinks.keys();
+            while (keys.hasNext()) {
+                String rel = keys.next();
+                if (!isAllowedRestorePath(rel, false)) continue;
+                String linkTarget = info.symlinks.optString(rel, null);
+                if (linkTarget == null || linkTarget.isEmpty()) continue;
+
+                try {
+                    File linkFile = new File(targetDir, rel);
+                    File parent = linkFile.getParentFile();
+                    if (parent == null) continue;
+                    if (!parent.exists()) parent.mkdirs();
+
+                    String parentCanonical = parent.getCanonicalPath();
+                    if (!parentCanonical.startsWith(targetCanonical + File.separator) && !parentCanonical.equals(targetCanonical)) {
+                        continue;
+                    }
+
+                    if (isSymlink(linkFile)) {
+                        linkFile.delete();
+                    } else if (linkFile.exists()) {
+                        deleteRecursiveSafe(linkFile);
+                    }
+                    Os.symlink(linkTarget, linkFile.getAbsolutePath());
+                } catch (Exception e) {
+                    Log.w(TAG_BACKUP, "Could not restore symlink: " + rel, e);
+                }
+            }
+        }
+    }
+
+    private static void deleteRecursiveSafe(File fileOrDirectory) {
+        if (fileOrDirectory == null) return;
+        try {
+            if (!isSymlink(fileOrDirectory) && fileOrDirectory.isDirectory()) {
+                File[] children = fileOrDirectory.listFiles();
+                if (children != null) {
+                    for (File child : children) {
+                        deleteRecursiveSafe(child);
+                    }
+                }
+            }
+            fileOrDirectory.delete();
+        } catch (Exception e) {
+            Log.w(TAG_BACKUP, "Failed to delete " + fileOrDirectory.getAbsolutePath(), e);
+        }
+    }
+
+    public static void restartApp(Context context) {
+        if (context == null) return;
+        Intent intent = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+        if (intent != null) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    | Intent.FLAG_ACTIVITY_CLEAR_TASK
+                    | Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(intent);
+
+            if (context instanceof Activity) {
+                Activity activity = (Activity) context;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
+                    activity.finishAffinity();
+                } else {
+                    activity.finish();
+                }
+            }
+
+            Log.d("SkyLog", "Out Of The App - Restarting");
+            System.exit(0);
+        }
     }
 
     public static void doClearData(Context context) {
@@ -666,178 +1480,6 @@ public class TxUtils {
         }
     }
 
-
-    private static void zipDirectories(File rootDir, File[] targetDirs, File zipFile) throws IOException {
-        try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(zipFile))) {
-            for (File dir : targetDirs) {
-                if (dir.exists()) {
-                    zipFileOrDirectory(dir, rootDir, zos);
-                }
-            }
-        }
-    }
-
-    private static void zipFileOrDirectory(File fileToZip, File rootDir, ZipOutputStream zos) throws IOException {
-        String rootPath = rootDir.getAbsolutePath();
-        if (!rootPath.endsWith(File.separator)) {
-            rootPath += File.separator;
-        }
-
-        String absolutePath = fileToZip.getAbsolutePath();
-        String relativePath = absolutePath;
-
-        if (absolutePath.startsWith(rootPath)) {
-            relativePath = absolutePath.substring(rootPath.length());
-        }
-
-        if (fileToZip.isDirectory()) {
-            if (!relativePath.isEmpty() && !relativePath.endsWith("/")) {
-                relativePath += "/";
-            }
-            if (!relativePath.isEmpty()) {
-                zos.putNextEntry(new ZipEntry(relativePath));
-                zos.closeEntry();
-            }
-
-            File[] children = fileToZip.listFiles();
-            if (children != null) {
-                for (File childFile : children) {
-                    zipFileOrDirectory(childFile, rootDir, zos);
-                }
-            }
-        } else {
-            zos.putNextEntry(new ZipEntry(relativePath));
-            try (FileInputStream fis = new FileInputStream(fileToZip)) {
-                byte[] buffer = new byte[1024];
-                int length;
-                while ((length = fis.read(buffer)) >= 0) {
-                    zos.write(buffer, 0, length);
-                }
-            }
-            zos.closeEntry();
-        }
-    }
-
-    public static void handleRestoreResult(Context context, int requestCode, int resultCode, Intent data) {
-        if (resultCode != Activity.RESULT_OK || data == null) {
-            return;
-        }
-
-        if (requestCode == REQUEST_CODE_BACKUP) {
-            Uri fileUri = data.getData();
-            if (fileUri != null) {
-                performBackupToUri(context, fileUri);
-            }
-            return;
-        }
-
-        if (requestCode == REQUEST_CODE_RESTORE) {
-            Uri fileUri = data.getData();
-            if (fileUri == null) return;
-            if (!(context instanceof Activity)) return;
-
-            String fileName = getFileNameFromUri(context, fileUri);
-            if (fileName == null) fileName = "";
-            fileName = fileName.toLowerCase(Locale.ROOT);
-
-            if (!fileName.startsWith("ctx") || !fileName.endsWith(".bak")) {
-                Toast.makeText(context, "Invalid backup file. Only .bak files are supported.", Toast.LENGTH_LONG).show();
-                return;
-            }
-
-            AlertDialog progressDialog = createProgressDialog(context, "Restoring data...\nPlease do not close the app.");
-            progressDialog.show();
-
-            new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                new Thread(() -> {
-                    File tempZip = new File(context.getCacheDir(), "temp_restore.zip");
-                    try {
-                        File filesDir = context.getFilesDir();
-                        File targetDir = filesDir != null ? filesDir.getParentFile() : null;
-                        if (targetDir == null) {
-                            throw new IOException("Cannot determine app target directory.");
-                        }
-
-                        processBackupInputStreamToTempZip(context, fileUri, tempZip);
-
-                        try (InputStream fis = new FileInputStream(tempZip)) {
-                            unzip(fis, targetDir);
-                        }
-
-                        ((Activity) context).runOnUiThread(() -> {
-                            progressDialog.dismiss();
-                            Toast.makeText(context, "Restore complete! Restarting app...", Toast.LENGTH_LONG).show();
-                        });
-
-                        Thread.sleep(1500);
-                        restartApp(context);
-
-                    } catch (Exception e) {
-                        Log.e("TxUtils", "Restore failed", e);
-                        ((Activity) context).runOnUiThread(() -> {
-                            progressDialog.dismiss();
-                            Toast.makeText(context, "Restore failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
-                        });
-                    } finally {
-                        if (tempZip.exists()) {
-                            tempZip.delete();
-                        }
-                    }
-                }).start();
-            }, 100);
-        }
-    }
-
-    private static void processBackupInputStreamToTempZip(Context context, Uri fileUri, File tempZip) throws IOException {
-        byte[] header = new byte[MAGIC_HEADER.length];
-        boolean hasHeader = false;
-
-        try (InputStream is = context.getContentResolver().openInputStream(fileUri)) {
-            if (is == null) {
-                throw new IOException("Cannot open input stream for URI: " + fileUri);
-            }
-            int read = is.read(header);
-            if (read == MAGIC_HEADER.length && Arrays.equals(header, MAGIC_HEADER)) {
-                hasHeader = true;
-            }
-        }
-
-        try (InputStream is = context.getContentResolver().openInputStream(fileUri);
-             FileOutputStream fos = new FileOutputStream(tempZip)) {
-
-            if (is == null) {
-                throw new IOException("Cannot open input stream for URI: " + fileUri);
-            }
-
-            if (hasHeader) {
-                long skipped = 0;
-                while (skipped < MAGIC_HEADER.length) {
-                    long s = is.skip(MAGIC_HEADER.length - skipped);
-                    if (s <= 0) break;
-                    skipped += s;
-                }
-            }
-
-            byte[] buffer = new byte[8192];
-            int bytesRead;
-            while ((bytesRead = is.read(buffer)) != -1) {
-                for (int i = 0; i < bytesRead; i++) {
-                    buffer[i] = (byte) (buffer[i] ^ XOR_KEY);
-                }
-                fos.write(buffer, 0, bytesRead);
-            }
-            fos.flush();
-        }
-
-        try (FileInputStream fis = new FileInputStream(tempZip)) {
-            byte[] zipMagic = new byte[4];
-            int read = fis.read(zipMagic);
-            if (read < 4 || zipMagic[0] != 0x50 || zipMagic[1] != 0x4B || zipMagic[2] != 0x03 || zipMagic[3] != 0x04) {
-                throw new IOException("Invalid backup file: zip header signature mismatch.");
-            }
-        }
-    }
-
     private static String getFileNameFromUri(Context context, Uri uri) {
         if (uri == null) return null;
         String scheme = uri.getScheme();
@@ -864,62 +1506,7 @@ public class TxUtils {
         return null;
     }
 
-    public static void restartApp(Context context) {
-        Intent intent = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
-
-        if (intent != null) {
-            intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP
-                | Intent.FLAG_ACTIVITY_CLEAR_TASK
-                | Intent.FLAG_ACTIVITY_NEW_TASK);
-
-            context.startActivity(intent);
-
-            if (context instanceof Activity) {
-                ((Activity) context).finish();
-            }
-
-            Log.d("SkyLog", "Out Of The App - Restarting");
-            System.exit(0);
-        }
-    }
-
-    private static void unzip(InputStream inputStream, File targetDir) throws IOException {
-        String targetCanonical = targetDir.getCanonicalPath();
-        try (ZipInputStream zis = new ZipInputStream(inputStream)) {
-            ZipEntry zipEntry;
-            while ((zipEntry = zis.getNextEntry()) != null) {
-                File newFile = new File(targetDir, zipEntry.getName());
-                String fileCanonical = newFile.getCanonicalPath();
-
-                if (!fileCanonical.startsWith(targetCanonical + File.separator) && !fileCanonical.equals(targetCanonical)) {
-                    throw new SecurityException("Zip entry is outside target directory: " + zipEntry.getName());
-                }
-
-                if (zipEntry.isDirectory()) {
-                    newFile.mkdirs();
-                } else {
-                    if (newFile.getParentFile() != null) {
-                        newFile.getParentFile().mkdirs();
-                    }
-                    try (FileOutputStream fos = new FileOutputStream(newFile)) {
-                        byte[] buffer = new byte[8192];
-                        int length;
-                        while ((length = zis.read(buffer)) > 0) {
-                            fos.write(buffer, 0, length);
-                        }
-                    }
-
-                    if ("run.bin".equals(newFile.getName()) || zipEntry.getName().endsWith(".sh")) {
-                        newFile.setExecutable(true, false);
-                    }
-                }
-                zis.closeEntry();
-            }
-        }
-    }
-
     public static void doPluginClearData(Context context) {
-
         AlertDialog.Builder builder =
             new AlertDialog.Builder(context, R.style.GoldenFocusDialogTheme);
 
@@ -933,7 +1520,6 @@ public class TxUtils {
             try {
                 int deletedPrefs = 0;
 
-
                 File prefsDir = new File(
                     context.getApplicationInfo().dataDir,
                     "shared_prefs"
@@ -945,11 +1531,9 @@ public class TxUtils {
                         for (File file : files) {
                             String name = file.getName();
 
-
                             if ("plugins_pref.xml".equals(name)) {
                                 if (file.delete()) deletedPrefs++;
                             }
-
 
                             if (name.startsWith("port_") && name.endsWith(".xml")) {
                                 if (file.delete()) deletedPrefs++;
@@ -965,7 +1549,7 @@ public class TxUtils {
                     File[] pluginFiles = pluginsDir.listFiles();
                     if (pluginFiles != null) {
                         for (File child : pluginFiles) {
-                            deleteRecursive(child);
+                            deleteRecursiveSafe(child);
                         }
                         filesCleared = true;
                     }
@@ -1010,23 +1594,6 @@ public class TxUtils {
             negButton.setBackgroundResource(R.drawable.golden_focus_selector);
             negButton.setTextColor(Color.WHITE);
             negButton.setFocusable(true);
-        }
-    }
-
-    private static void deleteRecursive(File fileOrDirectory) {
-        try {
-            if (fileOrDirectory.isDirectory()) {
-                File[] children = fileOrDirectory.listFiles();
-                if (children != null) {
-                    for (File child : children) {
-                        deleteRecursive(child);
-                    }
-                }
-            }
-            fileOrDirectory.delete();
-        } catch(Exception e) {
-            Log.d("TxUtils", String.valueOf(e));
-
         }
     }
 

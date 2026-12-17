@@ -123,6 +123,7 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
     private Runnable zapRunnable;
 
     private boolean isFavoritesMode = false;
+    private boolean isFromPluginPlayer = false;
     private TextView channelNumOverlay;
     private final StringBuilder numInputBuffer = new StringBuilder();
     private final android.os.Handler numInputHandler = new android.os.Handler(android.os.Looper.getMainLooper());
@@ -228,6 +229,11 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
             ? "favorites".equals(playlistType)
             : intent.getBooleanExtra("is_favorites", false);
 
+        isFromPluginPlayer = intent != null && (
+            intent.getBooleanExtra("from_plugin_player", false) ||
+            intent.getBooleanExtra("is_from_plugin_player", false)
+        );
+
         try {
             getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
@@ -276,7 +282,7 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
 
         playerView.setControllerAutoShow(false);
         playerView.hideController();
-        if (!isTv) {
+        if (!isTv && !isFromPluginPlayer) {
             playerView.setShowNextButton(true);
             playerView.setShowPreviousButton(true);
         } else {
@@ -348,11 +354,19 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
         ImageButton prevBtn = playerView.findViewById(androidx.media3.ui.R.id.exo_prev);
 
         if (nextBtn != null) {
-            nextBtn.setOnClickListener(v -> changeChannel(1));
+            if (isFromPluginPlayer) {
+                nextBtn.setVisibility(View.GONE);
+            } else {
+                nextBtn.setOnClickListener(v -> changeChannel(1));
+            }
         }
 
         if (prevBtn != null) {
-            prevBtn.setOnClickListener(v -> changeChannel(-1));
+            if (isFromPluginPlayer) {
+                prevBtn.setVisibility(View.GONE);
+            } else {
+                prevBtn.setOnClickListener(v -> changeChannel(-1));
+            }
         }
 
         int[] defaultViewsToHide = new int[] {
@@ -409,6 +423,12 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
             customContainer.addView(btnCC);
             customContainer.addView(btnVolDown);
             customContainer.addView(btnVolUp);
+
+            if (isPipSupported()) {
+                ImageButton btnPip = createCustomControl(R.drawable.tx_pip, v -> enterPip());
+                btnPip.setContentDescription("Picture-in-Picture");
+                customContainer.addView(btnPip);
+            }
 
             boolean isCurrentProgram = getIntent().getBooleanExtra("is_current_program", false);
 
@@ -1227,16 +1247,23 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
             return false;
         }
         UiModeManager uiModeManager = (UiModeManager) getSystemService(Context.UI_MODE_SERVICE);
-        boolean isTv = uiModeManager != null && uiModeManager.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION;
-        return !isTv && getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE);
+        boolean isTv = (uiModeManager != null && uiModeManager.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION)
+                || getPackageManager().hasSystemFeature(PackageManager.FEATURE_LEANBACK);
+        if (isTv) {
+            return false;
+        }
+        return getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE);
     }
 
     private boolean isPipEnabled() {
+        if (isFromPluginPlayer) {
+            return false;
+        }
         return isPipSupported() && prefs.getBoolean("enable_pip", true);
     }
 
     private void enterPip() {
-        if (!isPipEnabled()) return;
+        if (!isPipSupported()) return;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
                 updatePipParams();
@@ -1250,6 +1277,17 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
                     }
                 }
                 enterPictureInPictureMode(builder.build());
+            } catch (Exception e) {
+                Log.e("DRM_PLAYER", "Error entering PiP with params, trying default", e);
+                try {
+                    enterPictureInPictureMode();
+                } catch (Exception ex) {
+                    Log.e("DRM_PLAYER", "Error entering PiP", ex);
+                }
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            try {
+                enterPictureInPictureMode();
             } catch (Exception e) {
                 Log.e("DRM_PLAYER", "Error entering PiP", e);
             }
@@ -1621,7 +1659,7 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
 
-        if (isFavoritesMode && event.getAction() == KeyEvent.ACTION_DOWN) {
+        if (isFavoritesMode && !isFromPluginPlayer && event.getAction() == KeyEvent.ACTION_DOWN) {
             int digit = getDigitFromKeyCode(keyCode);
             if (digit != -1) {
                 handleRemoteDigitInput(digit);
@@ -1638,10 +1676,10 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
 
         if (event.getAction() == android.view.KeyEvent.ACTION_DOWN) {
             if (keyCode == KeyEvent.KEYCODE_CHANNEL_UP) {
-                changeChannel(1);
+                if (!isFromPluginPlayer) changeChannel(1);
                 return true;
             } else if (keyCode == KeyEvent.KEYCODE_CHANNEL_DOWN) {
-                changeChannel(-1);
+                if (!isFromPluginPlayer) changeChannel(-1);
                 return true;
             }
         }
@@ -1728,6 +1766,9 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
     }
 
     private void changeChannel(int direction) {
+        if (isFromPluginPlayer) {
+            return;
+        }
         if (PlaylistManager.currentList == null || PlaylistManager.currentList.isEmpty()) {
             return;
         }
@@ -2106,7 +2147,7 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
         optionsList.add("⚙️ Video Quality");
         optionsList.add("🎵 Audio Track");
         optionsList.add("📺 Screen Scale");
-        if (isPipSupported()) {
+        if (!isFromPluginPlayer && isPipSupported()) {
             boolean pipOn = prefs.getBoolean("enable_pip", true);
             optionsList.add("🖼️ Picture-in-Picture: " + (pipOn ? "ON" : "OFF"));
         }
@@ -2575,10 +2616,10 @@ public class ExoPlayerActivityDRM extends ComponentActivity {
 
         switch (action) {
             case "Channel Up":
-                changeChannel(1);
+                if (!isFromPluginPlayer) changeChannel(1);
                 return true;
             case "Channel Down":
-                changeChannel(-1);
+                if (!isFromPluginPlayer) changeChannel(-1);
                 return true;
             case "Volume Up":
                 adjustSoftwareVolume(true);
